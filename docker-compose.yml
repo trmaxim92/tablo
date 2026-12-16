@@ -65,7 +65,12 @@ services:
     environment:
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
       TELEGRAM_WEB_APP_URL: ${TELEGRAM_WEB_APP_URL:-https://park-kosmo.ru/tg}
+      BACKEND_API_URL: http://backend:8000
+      BOT_DB_PATH: /data/bot.sqlite3
+      ALERT_POLL_SECONDS: ${ALERT_POLL_SECONDS:-60}
       HEARTBEAT_FILE: /tmp/bot_heartbeat
+    volumes:
+      - bot_data:/data
     depends_on:
       backend:
         condition: service_healthy
@@ -84,3 +89,4 @@ services:
 
 volumes:
   postgres_data:
+  bot_data:
