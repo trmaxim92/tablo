@@ -1,0 +1,62 @@
+name: avio
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-avio}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-avio}
+      POSTGRES_DB: ${POSTGRES_DB:-avio}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-avio} -d ${POSTGRES_DB:-avio}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
+
+  backend:
+    build:
+      context: ./backend
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-avio}:${POSTGRES_PASSWORD:-avio}@db:5432/${POSTGRES_DB:-avio}
+      PRIVATE_API_KEYS: ${PRIVATE_API_KEYS:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-avio-admin}
+      POLL_INTERVAL_SECONDS: ${POLL_INTERVAL_SECONDS:-30}
+      HTTP_TIMEOUT_SECONDS: ${HTTP_TIMEOUT_SECONDS:-15}
+      STALE_AFTER_SECONDS: ${STALE_AFTER_SECONDS:-}
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-5}
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "${BACKEND_PORT:-8000}:8000"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+
+  frontend:
+    build:
+      context: ./frontend
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "${FRONTEND_PORT:-8080}:80"
+
+volumes:
+  postgres_data:
