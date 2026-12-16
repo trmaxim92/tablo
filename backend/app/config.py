@@ -52,6 +52,9 @@ class Settings:
     stale_after_seconds: float = 120.0
     private_api_keys: tuple[str, ...] = ()
     admin_password: str = ""
+    telegram_bot_token: str = ""
+    telegram_web_app_url: str = "https://park-kosmo.ru/tg"
+    telegram_webhook_secret: str = ""
     app_name: str = "Avio"
 
     @classmethod
@@ -80,4 +83,10 @@ class Settings:
             stale_after_seconds=stale_after,
             private_api_keys=keys,
             admin_password=os.getenv("ADMIN_PASSWORD", "").strip(),
+            telegram_bot_token=os.getenv("TELEGRAM_BOT_TOKEN", "").strip(),
+            telegram_web_app_url=(
+                os.getenv("TELEGRAM_WEB_APP_URL", "").strip()
+                or "https://park-kosmo.ru/tg"
+            ),
+            telegram_webhook_secret=os.getenv("TELEGRAM_WEBHOOK_SECRET", "").strip(),
         )
