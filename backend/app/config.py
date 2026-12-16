@@ -52,6 +52,9 @@ class Settings:
     stale_after_seconds: float = 120.0
     private_api_keys: tuple[str, ...] = ()
     admin_password: str = ""
+    fleet_session_path: str = "/srv/secrets/fleet_session.txt"
+    fleet_park_id: str = "2fbb53685e62462789347a6aebddf75a"
+    surge_collect_interval_seconds: float = 120.0
     app_name: str = "Avio"
 
     @classmethod
@@ -80,4 +83,15 @@ class Settings:
             stale_after_seconds=stale_after,
             private_api_keys=keys,
             admin_password=os.getenv("ADMIN_PASSWORD", "").strip(),
+            fleet_session_path=(
+                os.getenv("FLEET_SESSION_PATH", "").strip()
+                or "/srv/secrets/fleet_session.txt"
+            ),
+            fleet_park_id=(
+                os.getenv("FLEET_PARK_ID", "").strip()
+                or "2fbb53685e62462789347a6aebddf75a"
+            ),
+            surge_collect_interval_seconds=_positive_float(
+                "SURGE_COLLECT_INTERVAL_SECONDS", 120.0
+            ),
         )

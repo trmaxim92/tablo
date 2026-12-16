@@ -34,6 +34,7 @@ DEFAULT_CITY = "moscow"
 DEFAULT_THRESHOLD = 1500
 THRESHOLDS = (700, 1000, 1500, 2500)
 LEAD_OPTIONS = (30, 60, 120)
+SURGE_THRESHOLDS = (1.3, 1.5, 1.8, 2.2)
 
 CITY_LABELS = {
     "moscow": "Москва",
@@ -58,13 +59,16 @@ WELCOME_TEXT = (
 
 SETUP_INSTRUCTION = (
     "Как настроить приложение:\n\n"
-    "1. Нажмите «Открыть радар» — откроется Mini App с окнами прилётов и событиями.\n"
+    "1. Нажмите «Открыть радар» — откроется Mini App с окнами прилётов, событиями "
+    "и разделом «Спрос» (кэф такси, карта, тарифы).\n"
     "2. Город можно выбрать кнопкой в шапке радара или в профиле Mini App.\n"
-    "3. Откройте /settings — здесь включаются и отключаются уведомления о высоком потоке.\n"
+    "3. Откройте /settings — здесь включаются и отключаются уведомления о высоком потоке "
+    "и росте кэфа.\n"
     "4. Выберите город вручную или определите его по геолокации.\n"
-    "5. Настройте разделы (аэропорты, события), порог потока, за сколько минут предупреждать "
+    "5. Настройте разделы (аэропорты, события, кэф), пороги, за сколько минут предупреждать "
     "и ночной режим.\n\n"
-    "Бот пришлёт уведомление, когда в вашем городе ожидается высокий поток людей."
+    "Бот пришлёт уведомление, когда в вашем городе ожидается высокий поток людей "
+    "или вырастет спрос на такси."
 )
 
 HELP_TEXT = (
@@ -153,6 +157,8 @@ class Storage:
                 threshold INTEGER NOT NULL DEFAULT 1500,
                 lead_minutes INTEGER NOT NULL DEFAULT 60,
                 quiet_night INTEGER NOT NULL DEFAULT 0,
+                surge_enabled INTEGER NOT NULL DEFAULT 1,
+                surge_threshold REAL NOT NULL DEFAULT 1.5,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -164,6 +170,18 @@ class Storage:
             );
             """
         )
+        columns = {
+            row["name"]
+            for row in self._conn.execute("PRAGMA table_info(users)").fetchall()
+        }
+        if "surge_enabled" not in columns:
+            self._conn.execute(
+                "ALTER TABLE users ADD COLUMN surge_enabled INTEGER NOT NULL DEFAULT 1"
+            )
+        if "surge_threshold" not in columns:
+            self._conn.execute(
+                "ALTER TABLE users ADD COLUMN surge_threshold REAL NOT NULL DEFAULT 1.5"
+            )
         self._conn.commit()
 
     def close(self) -> None:
@@ -176,8 +194,10 @@ class Storage:
             "airports_enabled",
             "events_enabled",
             "quiet_night",
+            "surge_enabled",
         ):
             user[key] = bool(user.get(key))
+        user["surge_threshold"] = float(user.get("surge_threshold") or 1.5)
         return user
 
     def get_user(self, chat_id: int) -> dict[str, Any] | None:
@@ -221,6 +241,8 @@ class Storage:
             "threshold",
             "lead_minutes",
             "quiet_night",
+            "surge_enabled",
+            "surge_threshold",
             "username",
             "first_name",
         }
@@ -385,6 +407,7 @@ class AvioBot:
         alerts = "включены" if user["alerts_enabled"] else "выключены"
         airports = "вкл" if user["airports_enabled"] else "выкл"
         events = "вкл" if user["events_enabled"] else "выкл"
+        surge = "вкл" if user["surge_enabled"] else "выкл"
         quiet = "не беспокоить" if user["quiet_night"] else "уведомлять"
         return (
             "⚙️ Настройки уведомлений\n\n"
@@ -392,7 +415,9 @@ class AvioBot:
             f"Уведомления: {alerts}\n"
             f"Высокий поток в аэропортах: {airports}\n"
             f"Пик выхода с событий: {events}\n"
+            f"Кэф такси: {surge}\n"
             f"Порог потока: от {format_number(user['threshold'])} человек\n"
+            f"Порог кэфа: {user['surge_threshold']:.1f}×\n"
             f"Предупреждать заранее: за {user['lead_minutes']} мин\n"
             f"Ночью (23:00–07:00): {quiet}\n\n"
             "Нажмите на кнопку, чтобы изменить параметр."
@@ -403,6 +428,7 @@ class AvioBot:
         alerts = "Вкл" if user["alerts_enabled"] else "Выкл"
         airports = "Вкл" if user["airports_enabled"] else "Выкл"
         events = "Вкл" if user["events_enabled"] else "Выкл"
+        surge = "Вкл" if user["surge_enabled"] else "Выкл"
         quiet = "не беспокоить" if user["quiet_night"] else "уведомлять"
         return {
             "inline_keyboard": [
@@ -413,6 +439,13 @@ class AvioBot:
                 [
                     {"text": f"Аэропорты: {airports}", "callback_data": "toggle_airports"},
                     {"text": f"События: {events}", "callback_data": "toggle_events"},
+                ],
+                [
+                    {"text": f"Кэф: {surge}", "callback_data": "toggle_surge"},
+                    {
+                        "text": f"Порог кэфа: {user['surge_threshold']:.1f}×",
+                        "callback_data": "cycle_surge_threshold",
+                    },
                 ],
                 [
                     {
@@ -598,6 +631,24 @@ class AvioBot:
             if data == "toggle_events":
                 user = self._storage.update_user(
                     chat_id, events_enabled=not user["events_enabled"]
+                ) or user
+                await self.edit_settings_message(chat_id, message_id, user)
+                return
+            if data == "toggle_surge":
+                user = self._storage.update_user(
+                    chat_id, surge_enabled=not user["surge_enabled"]
+                ) or user
+                await self.edit_settings_message(chat_id, message_id, user)
+                return
+            if data == "cycle_surge_threshold":
+                current = user["surge_threshold"]
+                try:
+                    index = SURGE_THRESHOLDS.index(current)
+                except ValueError:
+                    index = -1
+                next_value = SURGE_THRESHOLDS[(index + 1) % len(SURGE_THRESHOLDS)]
+                user = self._storage.update_user(
+                    chat_id, surge_threshold=next_value
                 ) or user
                 await self.edit_settings_message(chat_id, message_id, user)
                 return
@@ -894,6 +945,59 @@ class AvioBot:
                             logger.warning(
                                 "Не удалось отправить оповещение %s: %s", user["chat_id"], exc
                             )
+
+            users_surge = [user for user in users if user["surge_enabled"]]
+            if users_surge:
+                summary = await self.api_get("/api/web/surge/city", {"city": city_id})
+                if (
+                    isinstance(summary, dict)
+                    and summary.get("available")
+                    and isinstance(summary.get("here"), (int, float))
+                ):
+                    here = float(summary["here"])
+                    rubles = bool(summary.get("rubles"))
+                    metric = here if not rubles else here / 100.0
+                    hour_bucket = int(time.time() // 3600)
+                    for user in users_surge:
+                        if metric < float(user["surge_threshold"]):
+                            continue
+                        if self.is_quiet(user, now):
+                            continue
+                        alert_key = (
+                            f"surge:{city_id}:{user['surge_threshold']:.1f}:{hour_bucket}"
+                        )
+                        if self._storage.was_alert_sent(user["chat_id"], alert_key):
+                            continue
+                        text = self.surge_alert_text(city_name, summary, here, rubles)
+                        try:
+                            await self.send_message(
+                                user["chat_id"], text, reply_markup=ALERT_KEYBOARD
+                            )
+                            self._storage.mark_alert_sent(user["chat_id"], alert_key)
+                        except (RuntimeError, httpx.HTTPError) as exc:
+                            logger.warning(
+                                "Не удалось отправить оповещение %s: %s", user["chat_id"], exc
+                            )
+
+    @staticmethod
+    def surge_alert_text(
+        city_name: str, summary: dict[str, Any], here: float, rubles: bool
+    ) -> str:
+        value = f"+{round(here)} ₽" if rubles else f"×{here:.2f}"
+        lines = [f"🚕 Спрос на такси · {city_name}", f"Кэф сейчас: {value}"]
+        tariffs = summary.get("tariffs")
+        if isinstance(tariffs, list):
+            parts = [
+                f"{item.get('name')} — {round(float(item.get('total') or 0))} ₽"
+                for item in tariffs[:3]
+                if isinstance(item, dict)
+            ]
+            if parts:
+                lines.append("Минимальная поездка: " + ", ".join(parts))
+        legend = summary.get("legend")
+        if isinstance(legend, str) and legend:
+            lines.append(legend)
+        return "\n".join(lines)
 
     @staticmethod
     def flight_alert_text(

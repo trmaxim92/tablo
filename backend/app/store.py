@@ -4,16 +4,18 @@ import hashlib
 import json
 from dataclasses import dataclass
 from datetime import date as date_type
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
 
 from sqlalchemy import (
     Boolean,
     Date,
     DateTime,
+    Float,
     Index,
     Integer,
     Text,
+    delete,
     func,
     select,
     text,
@@ -126,6 +128,20 @@ class ApiKeyRow(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+
+
+class SurgeSampleRow(Base):
+    __tablename__ = "surge_history"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    point_key: Mapped[str] = mapped_column(Text, nullable=False)
+    city_id: Mapped[str] = mapped_column(Text, nullable=False)
+    sampled_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    value: Mapped[float] = mapped_column(Float, nullable=False)
+    avg_value: Mapped[float] = mapped_column(Float, nullable=False)
+    max_value: Mapped[float] = mapped_column(Float, nullable=False)
+
+    __table_args__ = (Index("idx_surge_point_time", "point_key", "sampled_at"),)
 
 
 @dataclass(frozen=True, slots=True)
@@ -506,6 +522,55 @@ class ScheduleRepository:
                 .limit(1)
             )
         return exists.scalar_one_or_none() is not None
+
+    # --- история спроса (кэф) -------------------------------------------
+
+    async def add_surge_sample(
+        self,
+        *,
+        point_key: str,
+        city_id: str,
+        value: float,
+        avg_value: float,
+        max_value: float,
+    ) -> None:
+        row = SurgeSampleRow(
+            point_key=point_key,
+            city_id=city_id,
+            sampled_at=datetime.now(timezone.utc),
+            value=value,
+            avg_value=avg_value,
+            max_value=max_value,
+        )
+        async with self._sessionmaker() as session:
+            async with session.begin():
+                session.add(row)
+
+    async def surge_samples(
+        self, point_key: str, *, hours: int = 3
+    ) -> list[tuple[datetime, float]]:
+        since = datetime.now(timezone.utc).timestamp() - hours * 3600
+        since_dt = datetime.fromtimestamp(since, tz=timezone.utc)
+        async with self._sessionmaker() as session:
+            rows = (
+                await session.execute(
+                    select(SurgeSampleRow.sampled_at, SurgeSampleRow.value)
+                    .where(
+                        SurgeSampleRow.point_key == point_key,
+                        SurgeSampleRow.sampled_at >= since_dt,
+                    )
+                    .order_by(SurgeSampleRow.sampled_at)
+                )
+            ).all()
+        return [(row[0], float(row[1])) for row in rows]
+
+    async def prune_surge_samples(self, *, days: int = 3) -> None:
+        cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+        async with self._sessionmaker() as session:
+            async with session.begin():
+                await session.execute(
+                    delete(SurgeSampleRow).where(SurgeSampleRow.sampled_at < cutoff)
+                )
 
     # --- чтение ---------------------------------------------------------
 

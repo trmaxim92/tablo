@@ -131,6 +131,141 @@ export async function revokeAdminKey(token: string, id: number): Promise<void> {
   await adminRequest<void>(token, `/api/admin/keys/${id}`, { method: "DELETE" });
 }
 
+export interface SurgeTariff {
+  name: string;
+  min_cost: number;
+  total: number;
+}
+
+export interface SurgePeak {
+  lat: number;
+  lon: number;
+  value: number;
+  min: number;
+  max: number;
+  distance_km: number;
+  bearing: string;
+  address?: string;
+}
+
+export interface SurgeZone {
+  lat: number;
+  lon: number;
+  value: number;
+}
+
+export interface SurgeAirport {
+  location_id: string;
+  name: string;
+  lat: number;
+  lon: number;
+  here: number;
+  avg: number;
+  max: number;
+  rubles: boolean;
+  distance_km: number;
+  bearing: string;
+}
+
+export interface SurgeTrend {
+  available: boolean;
+  samples: number;
+  minutes?: number;
+  change_30m?: number;
+  change_pct?: number;
+  forecast_30m?: number;
+  direction?: "up" | "down" | "flat";
+}
+
+export interface SurgeCitySummary {
+  available: boolean;
+  reason?: string;
+  city_id?: string;
+  city_name?: string;
+  lat?: number;
+  lon?: number;
+  here?: number;
+  avg?: number;
+  min?: number;
+  max?: number;
+  median?: number;
+  rubles?: boolean;
+  legend?: string;
+  tariffs?: SurgeTariff[];
+  trend?: SurgeTrend;
+}
+
+export interface SurgeCityCompare {
+  city_id: string;
+  city_name: string;
+  here: number;
+  avg: number;
+  max: number;
+  rubles: boolean;
+  legend: string;
+}
+
+export interface SurgeOverview {
+  available: boolean;
+  reason?: string;
+  city_id?: string;
+  city_name?: string;
+  lat?: number;
+  lon?: number;
+  radius_km?: number;
+  rubles?: boolean;
+  legend?: string;
+  here?: number;
+  avg?: number;
+  min?: number;
+  median?: number;
+  max?: number;
+  tariffs?: SurgeTariff[];
+  peaks?: SurgePeak[];
+  zones?: SurgeZone[];
+  airports?: SurgeAirport[];
+  trend?: SurgeTrend;
+  cities?: SurgeCityCompare[];
+  selected_point?: { lat: number; lon: number; custom: boolean };
+}
+
+export async function fetchSurgeCity(
+  city: string,
+  signal?: AbortSignal,
+): Promise<SurgeCitySummary> {
+  const params = new URLSearchParams({ city });
+  const response = await fetch(`/api/web/surge/city?${params.toString()}`, {
+    headers: { Accept: "application/json" },
+    cache: "no-store",
+    signal,
+  });
+  if (!response.ok) {
+    throw new Error(await extractError(response));
+  }
+  return (await response.json()) as SurgeCitySummary;
+}
+
+export async function fetchSurgeOverview(
+  city: string,
+  options: { lat?: number | null; lon?: number | null; radius?: number } = {},
+  signal?: AbortSignal,
+): Promise<SurgeOverview> {
+  const params = new URLSearchParams({ city, radius: String(options.radius ?? 5) });
+  if (typeof options.lat === "number" && typeof options.lon === "number") {
+    params.set("lat", String(options.lat));
+    params.set("lon", String(options.lon));
+  }
+  const response = await fetch(`/api/web/surge/overview?${params.toString()}`, {
+    headers: { Accept: "application/json" },
+    cache: "no-store",
+    signal,
+  });
+  if (!response.ok) {
+    throw new Error(await extractError(response));
+  }
+  return (await response.json()) as SurgeOverview;
+}
+
 export function openScheduleStream(city: string, kind: string): EventSource {
   const params = new URLSearchParams({ city, kind });
   return new EventSource(`/api/web/stream?${params.toString()}`);

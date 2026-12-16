@@ -16,3 +16,7 @@ legacy/
 frontend/node_modules/
 frontend/dist/
 frontend/.vite/
+
+# Локальные секреты и исходники MAX-бота (cookie Диспетчерской, токены)
+max-bot/
+secrets/

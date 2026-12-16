@@ -30,6 +30,11 @@ services:
       HTTP_TIMEOUT_SECONDS: ${HTTP_TIMEOUT_SECONDS:-15}
       STALE_AFTER_SECONDS: ${STALE_AFTER_SECONDS:-}
       DB_POOL_SIZE: ${DB_POOL_SIZE:-5}
+      FLEET_SESSION_PATH: /srv/secrets/fleet_session.txt
+      FLEET_PARK_ID: ${FLEET_PARK_ID:-2fbb53685e62462789347a6aebddf75a}
+      SURGE_COLLECT_INTERVAL_SECONDS: ${SURGE_COLLECT_INTERVAL_SECONDS:-120}
+    volumes:
+      - ./secrets:/srv/secrets:ro
     depends_on:
       db:
         condition: service_healthy

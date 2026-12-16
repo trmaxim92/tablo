@@ -1,6 +1,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { fetchCatalog, fetchSchedule } from "./api";
+import {
+  fetchCatalog,
+  fetchSchedule,
+  fetchSurgeCity,
+  fetchSurgeOverview,
+  type SurgeCitySummary,
+  type SurgeOverview,
+} from "./api";
+import SurgeMap from "./components/SurgeMap.vue";
 import type { AttendanceEstimate, CitiesResponse, CityInfo, ScheduleItem } from "./types";
 import {
   attendanceScopeLabel,
@@ -79,12 +87,35 @@ interface FavoriteItem {
   meta: string;
 }
 
+interface SavedPoint {
+  id: string;
+  name: string;
+  lat: number;
+  lon: number;
+}
+
+interface DemandRecommendation {
+  key: string;
+  title: string;
+  subtitle: string;
+  valueText: string;
+  score: number;
+}
+
 type Tab = "all" | "airports" | "events";
-type BottomTab = "radar" | "favorites" | "profile";
+type BottomTab = "radar" | "demand" | "favorites" | "profile";
 type EventRange = "48h" | "today" | "tomorrow" | "7d";
 
 const FAVORITES_KEY = "avio_tg_favorites_v1";
 const CITY_KEY = "avio_tg_city";
+const POINTS_KEY = "avio_tg_points_v1";
+const LAST_POINT_KEY = "avio_tg_last_point";
+const CITY_COORDS: Record<string, [number, number]> = {
+  moscow: [55.7558, 37.6173],
+  kazan: [55.7963, 49.1088],
+  "nizhny-novgorod": [56.3269, 44.0059],
+  ufa: [54.7388, 55.9721],
+};
 
 const telegram = (
   window as unknown as { Telegram?: { WebApp?: TelegramWebApp } }
@@ -108,8 +139,18 @@ const user = ref<TelegramUser | null>(telegram?.initDataUnsafe?.user ?? null);
 const nowTick = ref(Date.now());
 const favorites = ref<FavoriteItem[]>(loadFavorites());
 const toast = ref("");
+const citySurge = ref<SurgeCitySummary | null>(null);
+const surgeOverview = ref<SurgeOverview | null>(null);
+const surgeLoading = ref(false);
+const surgeRefreshing = ref(false);
+const surgeError = ref("");
+const surgeRadius = ref(5);
+const surgeUpdatedAt = ref<Date | null>(null);
+const userPoint = ref<{ lat: number; lon: number } | null>(loadLastPoint());
+const savedPoints = ref<SavedPoint[]>(loadSavedPoints());
 
 let loadSeq = 0;
+let surgeSeq = 0;
 let tickTimer: number | undefined;
 let refreshTimer: number | undefined;
 let toastTimer: number | undefined;
@@ -129,6 +170,7 @@ const eventRanges: ReadonlyArray<{ id: EventRange; label: string }> = [
 
 const navItems: ReadonlyArray<{ id: BottomTab; label: string }> = [
   { id: "radar", label: "Радар" },
+  { id: "demand", label: "Спрос" },
   { id: "favorites", label: "Избранное" },
   { id: "profile", label: "Профиль" },
 ];
@@ -227,6 +269,50 @@ const nearestEvent = computed<{ card: EventCard; peak: boolean } | null>(() => {
   return first ? { card: first, peak: first.isPeak } : null;
 });
 
+const surgeUpdatedLabel = computed(() => {
+  if (!surgeUpdatedAt.value) return surgeLoading.value ? "загружаем спрос…" : "";
+  return `обновлено ${formatAge(
+    Math.floor((nowTick.value - surgeUpdatedAt.value.getTime()) / 1000),
+  )}`;
+});
+
+const demandRecommendations = computed<DemandRecommendation[]>(() => {
+  const overview = surgeOverview.value;
+  if (!overview?.available) return [];
+  const items: DemandRecommendation[] = [];
+  for (const airport of overview.airports ?? []) {
+    const window = nextWindowForLocation(airport.location_id);
+    const flow = window?.estimate ?? 0;
+    const score =
+      ((airport.here ?? 0) + 0.2) *
+        (1 + Math.min(flow, 2500) / 1500) /
+        (1 + (airport.distance_km ?? 0) / 20);
+    const parts = [formatSurgeNumber(airport.here ?? 0)];
+    if (window) {
+      parts.push(`${window.label} · ≈${formatNumber(flow)} чел.`);
+    }
+    parts.push(`${airport.distance_km.toFixed(1)} км · ${airport.bearing}`);
+    items.push({
+      key: `airport:${airport.location_id}`,
+      title: airport.name,
+      subtitle: parts.join(" · "),
+      valueText: formatSurgeNumber(airport.here ?? 0),
+      score,
+    });
+  }
+  for (const peak of overview.peaks ?? []) {
+    const score = peak.value / (1 + peak.distance_km / 10);
+    items.push({
+      key: `peak:${peak.lat}:${peak.lon}`,
+      title: peak.address || `${peak.bearing} от вас`,
+      subtitle: `${peak.distance_km.toFixed(1)} км · ${peak.bearing}`,
+      valueText: formatSurgeNumber(peak.value),
+      score,
+    });
+  }
+  return items.sort((a, b) => b.score - a.score).slice(0, 3);
+});
+
 const favoriteIds = computed(() => new Set(favorites.value.map((entry) => entry.id)));
 
 watch(
@@ -250,6 +336,206 @@ function loadFavorites(): FavoriteItem[] {
   } catch {
     return [];
   }
+}
+
+function loadSavedPoints(): SavedPoint[] {
+  try {
+    const raw = localStorage.getItem(POINTS_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as SavedPoint[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function loadLastPoint(): { lat: number; lon: number } | null {
+  try {
+    const raw = localStorage.getItem(LAST_POINT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    if (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      typeof (parsed as { lat?: unknown }).lat === "number" &&
+      typeof (parsed as { lon?: unknown }).lon === "number"
+    ) {
+      return {
+        lat: (parsed as { lat: number }).lat,
+        lon: (parsed as { lon: number }).lon,
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+watch(
+  savedPoints,
+  (value) => {
+    try {
+      localStorage.setItem(POINTS_KEY, JSON.stringify(value));
+    } catch {
+      // ignore
+    }
+  },
+  { deep: true },
+);
+
+function formatSurgeValue(value: number, rubles: boolean): string {
+  return rubles ? `+${Math.round(value)} ₽` : `×${value.toFixed(2)}`;
+}
+
+function formatSurgeNumber(value: number): string {
+  return formatSurgeValue(value, surgeOverview.value?.rubles ?? false);
+}
+
+function nextWindowForLocation(locationId: string): FlightWindow | null {
+  const list = windows.value.filter((item) => item.locationId === locationId);
+  if (!list.length) return null;
+  if (flightsDate.value !== todayKey(timezone.value)) return list[0];
+  const nowMinutes = timeParts(new Date(nowTick.value).toISOString(), timezone.value).minutes;
+  return (
+    list.find((item) => item.slotStart + 30 > nowMinutes) ?? list[list.length - 1]
+  );
+}
+
+async function loadSurge(silent = false): Promise<void> {
+  if (!currentCity.value) return;
+  const seq = ++surgeSeq;
+  if (!silent) {
+    surgeLoading.value = true;
+    surgeError.value = "";
+  }
+  surgeRefreshing.value = true;
+  try {
+    const overview = await fetchSurgeOverview(currentCity.value.id, {
+      lat: userPoint.value?.lat ?? null,
+      lon: userPoint.value?.lon ?? null,
+      radius: surgeRadius.value,
+    });
+    if (seq !== surgeSeq) return;
+    surgeOverview.value = overview;
+    if (overview.available) {
+      surgeUpdatedAt.value = new Date();
+      surgeError.value = "";
+    } else {
+      surgeError.value = overview.reason || "Сервис спроса временно недоступен";
+    }
+  } catch (caught) {
+    if (seq !== surgeSeq) return;
+    surgeError.value =
+      caught instanceof Error ? caught.message : "Не удалось загрузить спрос";
+  } finally {
+    if (seq === surgeSeq) {
+      surgeLoading.value = false;
+      surgeRefreshing.value = false;
+    }
+  }
+}
+
+function setUserPoint(lat: number | null, lon: number | null): void {
+  if (lat === null || lon === null) {
+    userPoint.value = null;
+    try {
+      localStorage.removeItem(LAST_POINT_KEY);
+    } catch {
+      // ignore
+    }
+  } else {
+    userPoint.value = { lat, lon };
+    try {
+      localStorage.setItem(LAST_POINT_KEY, JSON.stringify({ lat, lon }));
+    } catch {
+      // ignore
+    }
+  }
+  void loadSurge(true);
+}
+
+function locateMe(): void {
+  if (!navigator.geolocation) {
+    showToast("Геолокация недоступна");
+    return;
+  }
+  showToast("Определяем местоположение…");
+  navigator.geolocation.getCurrentPosition(
+    (position) => {
+      const lat = position.coords.latitude;
+      const lon = position.coords.longitude;
+      let nearestId = cityId.value;
+      let best = Number.POSITIVE_INFINITY;
+      for (const [id, coords] of Object.entries(CITY_COORDS)) {
+        if (!cities.value.some((city) => city.id === id)) continue;
+        const distance = Math.hypot(coords[0] - lat, coords[1] - lon);
+        if (distance < best) {
+          best = distance;
+          nearestId = id;
+        }
+      }
+      const apply = async (): Promise<void> => {
+        if (nearestId !== cityId.value) {
+          cityId.value = nearestId;
+          try {
+            localStorage.setItem(CITY_KEY, nearestId);
+          } catch {
+            // ignore
+          }
+          resetCityView();
+          await loadData();
+        }
+        setUserPoint(lat, lon);
+      };
+      void apply();
+    },
+    () => showToast("Не удалось получить геолокацию"),
+    { enableHighAccuracy: true, timeout: 15000 },
+  );
+}
+
+function pickPoint(lat: number, lon: number): void {
+  setUserPoint(lat, lon);
+}
+
+function selectSavedPoint(point: SavedPoint): void {
+  setUserPoint(point.lat, point.lon);
+}
+
+function saveCurrentPoint(): void {
+  if (!userPoint.value) {
+    showToast("Сначала укажите точку");
+    return;
+  }
+  const id = `p:${userPoint.value.lat.toFixed(3)}:${userPoint.value.lon.toFixed(3)}`;
+  if (savedPoints.value.some((point) => point.id === id)) {
+    showToast("Точка уже сохранена");
+    return;
+  }
+  savedPoints.value.push({
+    id,
+    name: `Точка ${savedPoints.value.length + 1}`,
+    lat: userPoint.value.lat,
+    lon: userPoint.value.lon,
+  });
+  showToast("Точка сохранена");
+}
+
+function removeSavedPoint(id: string): void {
+  savedPoints.value = savedPoints.value.filter((point) => point.id !== id);
+}
+
+async function chooseCityForDemand(id: string): Promise<void> {
+  if (id === cityId.value) return;
+  cityId.value = id;
+  try {
+    localStorage.setItem(CITY_KEY, id);
+  } catch {
+    // ignore
+  }
+  resetCityView();
+  await loadData();
+  await loadSurge(true);
 }
 
 function timeParts(iso: string, tz: string): { minutes: number } {
@@ -488,7 +774,7 @@ async function loadData(silent = false): Promise<void> {
     const locations = city.kinds.find((kind) => kind.kind === "plane")?.locations ?? [];
     const eventKind = city.kinds.find((kind) => kind.kind === "event");
 
-    const [flightResponses, eventTodayResponse] = await Promise.all([
+    const [flightResponses, eventTodayResponse, surgeSummary] = await Promise.all([
       Promise.all(
         locations.map((location) =>
           fetchSchedule({
@@ -504,8 +790,10 @@ async function loadData(silent = false): Promise<void> {
       eventKind
         ? fetchSchedule({ city: city.id, kind: "event", date: today, limit: 500 })
         : Promise.resolve(null),
+      fetchSurgeCity(city.id).catch(() => null),
     ]);
     if (seq !== loadSeq) return;
+    citySurge.value = surgeSummary && surgeSummary.available ? surgeSummary : null;
 
     let flightDate = today;
     let byLocation = new Map<string, ScheduleItem[]>();
@@ -621,6 +909,10 @@ function resetCityView(): void {
   windows.value = [];
   events.value = [];
   lastUpdatedAt.value = null;
+  citySurge.value = null;
+  surgeOverview.value = null;
+  surgeUpdatedAt.value = null;
+  surgeError.value = "";
 }
 
 function chooseCity(id: string): void {
@@ -819,12 +1111,38 @@ function showToast(message: string): void {
 }
 
 function refresh(): void {
+  if (bottomTab.value === "demand") {
+    if (surgeRefreshing.value) return;
+    void loadSurge(true);
+    return;
+  }
   if (refreshing.value) return;
   void loadData(true);
 }
 
 function formatFavoriteDate(): string {
   return dateFull(todayKey(timezone.value));
+}
+
+function surgeTrendColor(): string {
+  const direction = surgeOverview.value?.trend?.direction;
+  if (direction === "up") return "text-[#d92d20]";
+  if (direction === "down") return "text-[#1d9a63]";
+  return "text-[#5b6474]";
+}
+
+function surgeTrendText(): string {
+  const trend = surgeOverview.value?.trend;
+  if (!trend?.available) return "";
+  const pct = Math.round((trend.change_pct ?? 0) * 100);
+  const sign = pct > 0 ? "+" : "";
+  const label =
+    trend.direction === "up"
+      ? "рост"
+      : trend.direction === "down"
+        ? "снижение"
+        : "стабильно";
+  return `${label} ${sign}${pct}% за 30 мин`;
 }
 
 onMounted(() => {
@@ -849,11 +1167,20 @@ onMounted(() => {
     nowTick.value = Date.now();
   }, 15000);
   refreshTimer = window.setInterval(() => {
-    if (document.visibilityState === "visible" && !refreshing.value && bottomTab.value === "radar") {
+    if (document.visibilityState !== "visible") return;
+    if (bottomTab.value === "radar" && !refreshing.value) {
       void loadData(true);
+    } else if (bottomTab.value === "demand" && !surgeRefreshing.value) {
+      void loadSurge(true);
     }
   }, 60000);
   void bootstrap();
+});
+
+watch(bottomTab, (tab) => {
+  if (tab === "demand" && !surgeLoading.value) {
+    void loadSurge();
+  }
 });
 
 onBeforeUnmount(() => {
@@ -1304,6 +1631,15 @@ onBeforeUnmount(() => {
                     <p v-if="card.metaLine" class="mt-1 text-xs leading-relaxed text-[#7b8595]">
                       {{ card.metaLine }}
                     </p>
+                    <div
+                      v-if="citySurge?.available && typeof citySurge.here === 'number'"
+                      class="mt-1 text-[11px] text-[#7b8595]"
+                    >
+                      🚕 Кэф такси по городу:
+                      <span class="font-bold text-[#c22b22]">
+                        {{ formatSurgeValue(citySurge.here, citySurge.rubles ?? false) }}
+                      </span>
+                    </div>
                     <p
                       v-if="card.address"
                       class="mt-1.5 flex items-start gap-1.5 text-xs leading-relaxed text-[#5b6474]"
@@ -1420,6 +1756,417 @@ onBeforeUnmount(() => {
                 </div>
               </article>
             </template>
+          </template>
+        </div>
+      </template>
+
+      <!-- Спрос и кэф -->
+      <template v-else-if="bottomTab === 'demand'">
+        <header
+          class="flex items-start justify-between gap-2 px-4 pb-3 pt-[max(14px,env(safe-area-inset-top))]"
+        >
+          <div class="min-w-0">
+            <h1 class="text-[28px] font-extrabold leading-none tracking-tight text-[#0f1a2e]">
+              Спрос
+            </h1>
+            <div class="mt-2 flex items-center gap-1.5 text-[11px] text-[#7b8595]">
+              <span
+                class="h-1.5 w-1.5 rounded-full"
+                :class="surgeLoading ? 'animate-pulse bg-[#c3cad6]' : 'bg-[#2fa36b]'"
+              ></span>
+              {{ surgeUpdatedLabel }}
+            </div>
+            <div class="mt-0.5 text-[10px] font-bold uppercase tracking-[0.14em] text-[#c22b22]">
+              Telegram · {{ telegramLabel }}
+            </div>
+          </div>
+          <div class="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              class="inline-flex h-10 max-w-[170px] items-center gap-1.5 rounded-full border border-[#e3e8f0] bg-white px-3 text-sm font-bold text-[#0f1a2e] shadow-[0_6px_16px_-12px_rgba(15,26,46,0.5)] transition active:scale-95"
+              @click="cityPickerOpen = true"
+            >
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.9"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                class="h-4 w-4 shrink-0 text-[#d92d20]"
+                aria-hidden="true"
+              >
+                <path d="M12 21s7-5.2 7-11a7 7 0 1 0-14 0c0 5.8 7 11 7 11z" />
+                <circle cx="12" cy="10" r="2.3" />
+              </svg>
+              <span class="truncate">{{ cityName }}</span>
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                class="h-3.5 w-3.5 shrink-0 text-[#98a2b3]"
+                aria-hidden="true"
+              >
+                <path d="m6 9 6 6 6-6" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              aria-label="Обновить спрос"
+              :disabled="surgeRefreshing"
+              class="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[#e3e8f0] bg-white text-[#d92d20] shadow-[0_6px_16px_-12px_rgba(15,26,46,0.5)] transition active:scale-95 disabled:opacity-50"
+              @click="refresh"
+            >
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                class="h-5 w-5"
+                :class="{ 'animate-spin': surgeRefreshing }"
+                aria-hidden="true"
+              >
+                <path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6" />
+              </svg>
+            </button>
+          </div>
+        </header>
+
+        <div class="space-y-3 px-4">
+          <div class="space-y-2">
+            <div class="flex flex-wrap gap-2">
+              <button
+                type="button"
+                class="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#d92d20] px-3 text-xs font-bold text-white shadow-[0_6px_16px_-10px_rgba(217,45,32,0.8)] transition active:scale-95"
+                @click="locateMe"
+              >
+                📍 Моя геолокация
+              </button>
+              <button
+                v-if="userPoint"
+                type="button"
+                class="inline-flex h-9 items-center rounded-xl border border-[#e6eaf1] bg-white px-3 text-xs font-bold text-[#5b6474] transition active:scale-95"
+                @click="setUserPoint(null, null)"
+              >
+                Центр города
+              </button>
+              <button
+                v-if="userPoint"
+                type="button"
+                class="inline-flex h-9 items-center rounded-xl border border-[#f3b3ae] bg-[#fef3f2] px-3 text-xs font-bold text-[#c22b22] transition active:scale-95"
+                @click="saveCurrentPoint"
+              >
+                ＋ Сохранить точку
+              </button>
+            </div>
+            <div
+              v-if="savedPoints.length"
+              class="no-scrollbar -mx-1 flex gap-2 overflow-x-auto px-1 pb-1"
+            >
+              <div
+                v-for="point in savedPoints"
+                :key="point.id"
+                class="inline-flex shrink-0 items-center rounded-xl border border-[#e6eaf1] bg-white"
+              >
+                <button
+                  type="button"
+                  class="h-8 px-3 text-left text-xs font-bold text-[#5b6474]"
+                  @click="selectSavedPoint(point)"
+                >
+                  {{ point.name }}
+                </button>
+                <button
+                  type="button"
+                  aria-label="Удалить точку"
+                  class="flex h-8 w-8 items-center justify-center text-[#98a2b3]"
+                  @click="removeSavedPoint(point.id)"
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+            <div class="flex flex-wrap items-center gap-2 text-[11px] text-[#7b8595]">
+              <span>Радиус:</span>
+              <button
+                v-for="radius in [3, 5, 10]"
+                :key="radius"
+                type="button"
+                class="rounded-lg border px-2 py-1 font-bold transition"
+                :class="
+                  surgeRadius === radius
+                    ? 'border-[#f3b3ae] bg-[#fdecec] text-[#c22b22]'
+                    : 'border-[#e6eaf1] bg-white text-[#7b8595]'
+                "
+                @click="surgeRadius = radius; loadSurge(true)"
+              >
+                {{ radius }} км
+              </button>
+              <span v-if="userPoint" class="ml-auto font-mono">
+                {{ userPoint.lat.toFixed(3) }}, {{ userPoint.lon.toFixed(3) }}
+              </span>
+              <span v-else class="ml-auto">центр города</span>
+            </div>
+          </div>
+
+          <div v-if="surgeLoading" class="space-y-3" role="status" aria-label="Загрузка спроса">
+            <div class="h-40 animate-pulse rounded-2xl border border-[#e6eaf1] bg-white"></div>
+            <div class="h-64 animate-pulse rounded-2xl border border-[#e6eaf1] bg-white"></div>
+          </div>
+
+          <div
+            v-else-if="surgeError || !surgeOverview?.available"
+            class="rounded-2xl border border-[#f5c6c2] bg-[#fef3f2] p-4 text-center"
+          >
+            <p class="text-sm font-bold text-[#c22b22]">Спрос временно недоступен</p>
+            <p class="mt-1 text-xs leading-relaxed text-[#7b7168]">
+              {{ surgeError || "Нет данных о кэфах" }}
+            </p>
+            <button
+              type="button"
+              class="mt-3 inline-flex h-9 items-center rounded-xl bg-[#d92d20] px-4 text-xs font-bold text-white"
+              @click="loadSurge()"
+            >
+              Повторить
+            </button>
+          </div>
+
+          <template v-else>
+            <section
+              class="rounded-3xl border border-[#e6eaf1] bg-white p-4 shadow-[0_12px_30px_-24px_rgba(15,26,46,0.45)]"
+            >
+              <div class="flex items-start justify-between gap-3">
+                <div class="min-w-0">
+                  <div class="text-[10px] font-bold uppercase tracking-[0.14em] text-[#98a2b3]">
+                    {{ surgeOverview.selected_point?.custom ? "Кэф в выбранной точке" : "Кэф рядом · центр города" }}
+                  </div>
+                  <div class="mt-1 flex items-baseline gap-2">
+                    <span class="font-mono text-[34px] font-extrabold leading-none text-[#d92d20]">
+                      {{ formatSurgeValue(surgeOverview.here ?? 0, surgeOverview.rubles ?? false) }}
+                    </span>
+                    <span class="text-[11px] text-[#7b8595]">
+                      сред {{ formatSurgeValue(surgeOverview.avg ?? 0, surgeOverview.rubles ?? false) }} ·
+                      макс {{ formatSurgeValue(surgeOverview.max ?? 0, surgeOverview.rubles ?? false) }}
+                    </span>
+                  </div>
+                  <div v-if="surgeOverview.legend" class="mt-1 text-[11px] text-[#7b8595]">
+                    {{ surgeOverview.legend }}
+                  </div>
+                </div>
+              </div>
+
+              <div class="mt-3 rounded-xl bg-[#f8fafc] px-3 py-2 text-[11px] leading-relaxed text-[#5b6474]">
+                <template v-if="surgeOverview.trend?.available">
+                  <span class="font-bold" :class="surgeTrendColor()">{{ surgeTrendText() }}</span>
+                  · прогноз через 30 мин:
+                  <span class="font-bold text-[#0f1a2e]">
+                    {{ formatSurgeValue(surgeOverview.trend.forecast_30m ?? 0, surgeOverview.rubles ?? false) }}
+                  </span>
+                </template>
+                <template v-else>
+                  Прогноз кэфа накапливается: собрано наблюдений —
+                  {{ surgeOverview.trend?.samples ?? 0 }}
+                </template>
+              </div>
+
+              <div v-if="(surgeOverview.tariffs ?? []).length" class="mt-3">
+                <div class="text-[10px] font-bold uppercase tracking-[0.14em] text-[#98a2b3]">
+                  Минимальная поездка
+                </div>
+                <div class="mt-2 grid grid-cols-2 gap-2">
+                  <div
+                    v-for="tariff in surgeOverview.tariffs"
+                    :key="tariff.name"
+                    class="rounded-xl border border-[#e6eaf1] bg-[#f8fafc] px-3 py-2"
+                  >
+                    <div class="text-[11px] text-[#7b8595]">
+                      {{ tariff.name }}
+                      <span class="text-[#98a2b3]">от {{ Math.round(tariff.min_cost) }} ₽</span>
+                    </div>
+                    <div class="font-mono text-lg font-extrabold text-[#0f1a2e]">
+                      {{ Math.round(tariff.total) }} ₽
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section
+              class="rounded-3xl border border-[#e6eaf1] bg-white p-3 shadow-[0_12px_30px_-24px_rgba(15,26,46,0.45)]"
+            >
+              <div class="mb-2 px-1">
+                <div class="text-sm font-extrabold text-[#0f1a2e]">Карта спроса</div>
+                <div class="mt-0.5 text-[11px] text-[#7b8595]">
+                  Нажмите на карту, чтобы пересчитать кэф в точке
+                </div>
+              </div>
+              <SurgeMap
+                :zones="surgeOverview.zones ?? []"
+                :peaks="surgeOverview.peaks ?? []"
+                :center-lat="surgeOverview.selected_point?.lat ?? surgeOverview.lat ?? 55.7558"
+                :center-lon="surgeOverview.selected_point?.lon ?? surgeOverview.lon ?? 37.6173"
+                :rubles="surgeOverview.rubles ?? false"
+                :radius-km="surgeOverview.radius_km ?? 5"
+                @pick="pickPoint"
+              />
+            </section>
+
+            <section
+              v-if="demandRecommendations.length"
+              class="rounded-3xl border border-[#e6eaf1] bg-white p-4 shadow-[0_12px_30px_-24px_rgba(15,26,46,0.45)]"
+            >
+              <div class="text-sm font-extrabold text-[#0f1a2e]">Куда ехать</div>
+              <div class="mt-2 space-y-2">
+                <div
+                  v-for="(recommendation, index) in demandRecommendations"
+                  :key="recommendation.key"
+                  class="flex items-center gap-3 rounded-xl border border-[#e6eaf1] bg-[#f8fafc] px-3 py-2"
+                >
+                  <span
+                    class="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#fdecec] text-xs font-extrabold text-[#c22b22]"
+                  >
+                    {{ index + 1 }}
+                  </span>
+                  <div class="min-w-0 flex-1">
+                    <div class="truncate text-xs font-bold text-[#0f1a2e]">
+                      {{ recommendation.title }}
+                    </div>
+                    <div class="mt-0.5 text-[11px] leading-relaxed text-[#7b8595]">
+                      {{ recommendation.subtitle }}
+                    </div>
+                  </div>
+                  <span class="shrink-0 font-mono text-base font-extrabold text-[#d92d20]">
+                    {{ recommendation.valueText }}
+                  </span>
+                </div>
+              </div>
+            </section>
+
+            <section
+              v-if="(surgeOverview.peaks ?? []).length"
+              class="rounded-3xl border border-[#e6eaf1] bg-white p-4 shadow-[0_12px_30px_-24px_rgba(15,26,46,0.45)]"
+            >
+              <div class="flex items-center justify-between">
+                <div class="text-sm font-extrabold text-[#0f1a2e]">Где сейчас жарко</div>
+                <span class="text-[11px] text-[#98a2b3]">рядом с вами</span>
+              </div>
+              <div class="mt-2 space-y-2">
+                <button
+                  v-for="peak in surgeOverview.peaks"
+                  :key="`${peak.lat}:${peak.lon}`"
+                  type="button"
+                  class="flex w-full items-center justify-between gap-3 rounded-xl border border-[#e6eaf1] bg-[#f8fafc] px-3 py-2 text-left transition active:scale-[0.99]"
+                  @click="pickPoint(peak.lat, peak.lon)"
+                >
+                  <div class="min-w-0">
+                    <div class="truncate text-xs font-bold text-[#0f1a2e]">
+                      {{ peak.address || `${peak.bearing} от вас` }}
+                    </div>
+                    <div class="mt-0.5 text-[11px] text-[#7b8595]">
+                      {{ peak.distance_km.toFixed(1) }} км · {{ peak.bearing }}
+                    </div>
+                  </div>
+                  <div class="shrink-0 text-right">
+                    <div class="font-mono text-lg font-extrabold text-[#d92d20]">
+                      {{ formatSurgeValue(peak.value, surgeOverview.rubles ?? false) }}
+                    </div>
+                    <div class="text-[10px] text-[#98a2b3]">
+                      до {{ formatSurgeValue(peak.max, surgeOverview.rubles ?? false) }}
+                    </div>
+                  </div>
+                </button>
+              </div>
+            </section>
+
+            <section
+              v-if="(surgeOverview.airports ?? []).length"
+              class="rounded-3xl border border-[#e6eaf1] bg-white p-4 shadow-[0_12px_30px_-24px_rgba(15,26,46,0.45)]"
+            >
+              <div class="text-sm font-extrabold text-[#0f1a2e]">Аэропорты и поток</div>
+              <div class="mt-2 space-y-2">
+                <button
+                  v-for="airport in surgeOverview.airports"
+                  :key="airport.location_id"
+                  type="button"
+                  class="w-full rounded-xl border border-[#e6eaf1] bg-[#f8fafc] px-3 py-2.5 text-left transition active:scale-[0.99]"
+                  @click="pickPoint(airport.lat, airport.lon)"
+                >
+                  <div class="flex items-start justify-between gap-2">
+                    <div class="min-w-0">
+                      <div class="text-xs font-bold text-[#0f1a2e]">{{ airport.name }}</div>
+                      <div class="mt-0.5 text-[11px] text-[#7b8595]">
+                        {{ airport.distance_km.toFixed(1) }} км · {{ airport.bearing }}
+                      </div>
+                    </div>
+                    <div class="shrink-0 text-right">
+                      <span class="font-mono text-base font-extrabold text-[#d92d20]">
+                        {{ formatSurgeValue(airport.here, airport.rubles) }}
+                      </span>
+                      <div class="text-[10px] text-[#98a2b3]">
+                        макс {{ formatSurgeValue(airport.max, airport.rubles) }}
+                      </div>
+                    </div>
+                  </div>
+                  <div
+                    v-if="nextWindowForLocation(airport.location_id)"
+                    class="mt-1.5 flex flex-wrap items-center gap-x-1.5 text-[11px] text-[#5b6474]"
+                  >
+                    <span class="font-bold text-[#0f1a2e]">
+                      {{ nextWindowForLocation(airport.location_id)?.label }}
+                    </span>
+                    <span>
+                      · ≈
+                      {{ formatNumber(nextWindowForLocation(airport.location_id)?.estimate ?? 0) }}
+                      чел.
+                    </span>
+                    <span class="text-[#c22b22]">· к окну поток растёт</span>
+                  </div>
+                  <div v-else class="mt-1.5 text-[11px] text-[#98a2b3]">
+                    Окон прилётов на сегодня нет
+                  </div>
+                </button>
+              </div>
+            </section>
+
+            <section
+              v-if="(surgeOverview.cities ?? []).length"
+              class="rounded-3xl border border-[#e6eaf1] bg-white p-4 shadow-[0_12px_30px_-24px_rgba(15,26,46,0.45)]"
+            >
+              <div class="text-sm font-extrabold text-[#0f1a2e]">Кэф по городам</div>
+              <div class="mt-2 grid grid-cols-2 gap-2">
+                <button
+                  v-for="city in surgeOverview.cities"
+                  :key="city.city_id"
+                  type="button"
+                  class="rounded-xl border px-3 py-2 text-left transition active:scale-[0.98]"
+                  :class="
+                    city.city_id === cityId
+                      ? 'border-[#f3b3ae] bg-[#fdecec]'
+                      : 'border-[#e6eaf1] bg-[#f8fafc]'
+                  "
+                  @click="chooseCityForDemand(city.city_id)"
+                >
+                  <div
+                    class="text-xs font-bold"
+                    :class="city.city_id === cityId ? 'text-[#c22b22]' : 'text-[#0f1a2e]'"
+                  >
+                    {{ city.city_name }}
+                  </div>
+                  <div class="mt-1 flex items-baseline justify-between gap-1">
+                    <span class="font-mono text-lg font-extrabold text-[#d92d20]">
+                      {{ formatSurgeValue(city.here, city.rubles) }}
+                    </span>
+                    <span class="text-[10px] text-[#98a2b3]">
+                      ср {{ formatSurgeValue(city.avg, city.rubles) }}
+                    </span>
+                  </div>
+                </button>
+              </div>
+            </section>
           </template>
         </div>
       </template>
@@ -1676,7 +2423,7 @@ onBeforeUnmount(() => {
     <nav
       class="fixed bottom-0 left-1/2 z-40 w-full max-w-[430px] -translate-x-1/2 border-t border-[#e6eaf1] bg-white/95 backdrop-blur-xl"
     >
-      <div class="grid grid-cols-3 px-3 pb-[max(8px,env(safe-area-inset-bottom))] pt-2">
+      <div class="grid grid-cols-4 px-2 pb-[max(8px,env(safe-area-inset-bottom))] pt-2">
         <button
           v-for="nav in navItems"
           :key="nav.id"
@@ -1703,6 +2450,20 @@ onBeforeUnmount(() => {
               <circle cx="12" cy="12" r="8" />
               <circle cx="12" cy="12" r="3" />
               <path d="M12 2v3M12 19v3M2 12h3M19 12h3" />
+            </svg>
+            <svg
+              v-else-if="nav.id === 'demand'"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.9"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              class="h-5 w-5"
+              aria-hidden="true"
+            >
+              <path d="M3 17l6-6 4 4 8-8" />
+              <path d="M15 7h6v6" />
             </svg>
             <svg
               v-else-if="nav.id === 'favorites'"
