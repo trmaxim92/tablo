@@ -26,17 +26,28 @@ def _build_trend(samples: list[tuple[datetime, float]], here: float) -> dict[str
     if len(samples) < 2:
         return {"available": False, "samples": len(samples)}
     ordered = sorted(samples, key=lambda item: item[0])
-    latest_at, latest_value = ordered[-1]
+    latest_at = ordered[-1][0]
     cutoff = latest_at - timedelta(minutes=30)
-    base_at, base_value = next(
-        ((at, value) for at, value in ordered if at >= cutoff),
-        ordered[0],
-    )
-    minutes = max((latest_at - base_at).total_seconds() / 60.0, 1.0)
+    recent = [(at, value) for at, value in ordered if at >= cutoff] or ordered
+    span_minutes = (latest_at - recent[0][0]).total_seconds() / 60.0
+    if len(recent) < 2 or span_minutes < 4:
+        return {"available": False, "samples": len(ordered)}
+    base_value = recent[0][1]
     delta = here - base_value
     pct = delta / base_value if base_value else 0.0
-    slope = (latest_value - base_value) / minutes
-    forecast = max(0.1, here + slope * 30.0)
+    # Линейная регрессия по последним наблюдениям сглаживает шум.
+    start_at = recent[0][0]
+    xs = [(at - start_at).total_seconds() / 60.0 for at, _ in recent]
+    ys = [value for _, value in recent]
+    mean_x = sum(xs) / len(xs)
+    mean_y = sum(ys) / len(ys)
+    denominator = sum((x - mean_x) ** 2 for x in xs)
+    slope = 0.0
+    if denominator > 0:
+        slope = sum((x - mean_x) * (y - mean_y) for x, y in zip(xs, ys)) / denominator
+    forecast = here + slope * 30.0
+    forecast = min(max(forecast, here * 0.75), here * 1.35)
+    forecast = max(0.0, forecast)
     if abs(pct) < 0.03:
         direction = "flat"
     elif delta > 0:
@@ -46,7 +57,7 @@ def _build_trend(samples: list[tuple[datetime, float]], here: float) -> dict[str
     return {
         "available": True,
         "samples": len(ordered),
-        "minutes": round(minutes, 1),
+        "minutes": round(span_minutes, 1),
         "change_30m": round(delta, 3),
         "change_pct": round(pct, 3),
         "forecast_30m": round(forecast, 3),
