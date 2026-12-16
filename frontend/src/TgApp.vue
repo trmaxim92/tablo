@@ -44,8 +44,6 @@ interface FlightWindow {
   label: string;
   flights: ScheduleItem[];
   estimate: number;
-  min: number;
-  max: number;
   hasEstimate: boolean;
   incomplete: boolean;
   peak: boolean;
@@ -68,7 +66,6 @@ interface EventCard {
   title: string;
   metaLine: string;
   address: string;
-  endTime: string;
   scope: string;
 }
 
@@ -166,11 +163,11 @@ const nearestWindow = computed<FlightWindow | null>(() => {
 });
 
 const airportSummary = computed(() => {
-  const locations = currentCity.value?.kinds.find((kind) => kind.kind === "plane")?.locations ?? [];
+  const locations =
+    currentCity.value?.kinds.find((kind) => kind.kind === "plane")?.locations ?? [];
   const entries = locations.map((location) => ({
     id: location.id,
     name: location.name,
-    code: location.code,
     count: 0,
     total: 0,
     incomplete: false,
@@ -214,9 +211,7 @@ const filteredEventCards = computed<EventCard[]>(() => {
     if (eventRange.value === "tomorrow") return card.dateKey === tomorrow;
     if (eventRange.value === "7d") return card.dateKey >= today && card.dateKey <= weekEnd;
     if (card.allDay) return card.dateKey === today || card.dateKey === tomorrow;
-    return (
-      card.windowMs >= now - 15 * 60 * 1000 && card.windowMs <= now + 48 * 3600 * 1000
-    );
+    return card.windowMs >= now - 15 * 60 * 1000 && card.windowMs <= now + 48 * 3600 * 1000;
   });
 });
 
@@ -355,15 +350,11 @@ function buildWindows(
     for (const [slot, bucket] of buckets) {
       bucket.sort((a, b) => a.planned_at.localeCompare(b.planned_at));
       let estimate = 0;
-      let min = 0;
-      let max = 0;
       let covered = 0;
       for (const flight of bucket) {
         const value = passengerEstimate(flight);
         if (value && typeof value.expected === "number") {
           estimate += value.expected;
-          min += value.min;
-          max += value.max;
           covered += 1;
         }
       }
@@ -380,8 +371,6 @@ function buildWindows(
         label: `${formatMinutes(slot)}–${formatMinutes(slot + 30)}`,
         flights: bucket,
         estimate,
-        min,
-        max,
         hasEstimate: covered > 0,
         incomplete,
         peak,
@@ -398,12 +387,10 @@ function buildEventCard(item: ScheduleItem, tz: string): EventCard {
   const details = item.details || {};
   const estimate = eventEstimate(item);
   const expected = estimate?.expected ?? 0;
-  const min = estimate?.min ?? 0;
-  const max = estimate?.max ?? 0;
   const endsAt = typeof details.ends_at === "string" ? details.ends_at : "";
   const endPrecision = typeof details.end_precision === "string" ? details.end_precision : "";
-  const startPrecision = typeof details.start_precision === "string" ? details.start_precision : "";
-  const scope = estimate?.scope ?? "";
+  const startPrecision =
+    typeof details.start_precision === "string" ? details.start_precision : "";
 
   let dateKey = item.planned_date || dateKeyInTz(item.planned_at, tz);
   let windowStart = 0;
@@ -440,7 +427,8 @@ function buildEventCard(item: ScheduleItem, tz: string): EventCard {
       )
     : [];
   const formatLabel = typeof details.event_format === "string" ? details.event_format : "";
-  const venue = typeof details.venue === "string" && details.venue ? details.venue : item.place || "";
+  const venue =
+    typeof details.venue === "string" && details.venue ? details.venue : item.place || "";
   const metaParts = [genres[0] || formatLabel, venue].filter(Boolean) as string[];
   if (endTime) metaParts.push(`окончание ${endTime}`);
   const address = typeof details.venue_address === "string" ? details.venue_address : "";
@@ -456,14 +444,13 @@ function buildEventCard(item: ScheduleItem, tz: string): EventCard {
     exitWindow,
     isPeak: expected >= 1000,
     expected,
-    min,
-    max,
+    min: estimate?.min ?? 0,
+    max: estimate?.max ?? 0,
     hasEstimate: Boolean(estimate),
     title: item.title,
     metaLine: metaParts.join(" · "),
     address,
-    endTime,
-    scope,
+    scope: estimate?.scope ?? "",
   };
 }
 
@@ -574,10 +561,7 @@ async function loadData(silent = false): Promise<void> {
       }
       const hasAny = eventResponses.some((response) => (response?.items.length ?? 0) > 0);
       if (!hasAny) {
-        const fallback = nearestAvailableDate(
-          [eventTodayResponse.meta.available_dates],
-          today,
-        );
+        const fallback = nearestAvailableDate([eventTodayResponse.meta.available_dates], today);
         if (fallback && fallback !== today) {
           const retry = await fetchSchedule({
             city: city.id,
@@ -699,13 +683,12 @@ function windowFavorite(item: FlightWindow): FavoriteItem {
 }
 
 function eventFavorite(card: EventCard): FavoriteItem {
-  const venue = card.metaLine.split(" · ")[0] || "";
   return {
     id: `event:${cityId.value}:${card.item.uid}`,
     type: "event",
     cityName: cityName.value,
     title: card.title,
-    subtitle: `${card.dateLabel}, ${card.windowLabel}${venue ? ` · ${venue}` : ""}`,
+    subtitle: `${card.dateLabel}, ${card.windowLabel}`,
     estimate: card.hasEstimate ? `≈ ${formatNumber(card.expected)}` : "—",
     meta: card.hasEstimate
       ? `оценка · ${attendanceScopeLabel(card.scope)}`
@@ -718,26 +701,15 @@ function estimateText(item: FlightWindow): string {
 }
 
 function windowToneClass(item: FlightWindow): string {
-  if (item.incomplete) return "text-[#b37a1f]";
-  if (item.peak) return "text-[#7452d6]";
+  if (item.incomplete) return "text-[#6c4bc9]";
+  if (item.peak) return "text-[#d92d20]";
   return "text-[#1d9a63]";
 }
 
-function windowBarClass(item: FlightWindow): string {
-  if (item.incomplete) return "bg-[#d9a441]";
-  if (item.peak) return "bg-[#8b6be0]";
-  return "bg-[#2fa36b]";
-}
-
 function windowPillClass(item: FlightWindow): string {
-  if (item.incomplete) return "bg-[#fff4d9] text-[#a66c12] border-[#f3dfae]";
-  if (item.peak) return "bg-[#f1ecff] text-[#6c4bc9] border-[#ddd2fb]";
+  if (item.incomplete) return "bg-[#f1ecff] text-[#6c4bc9] border-[#ddd2fb]";
+  if (item.peak) return "bg-[#fdecec] text-[#c22b22] border-[#f5c6c2]";
   return "bg-[#e9f7ef] text-[#1d7a51] border-[#c9ecd8]";
-}
-
-function windowCardClass(item: FlightWindow): string {
-  if (item.incomplete || item.peak) return "border-[#e7dffa]";
-  return "border-[#ebe4dc]";
 }
 
 function windowStatusText(item: FlightWindow): string {
@@ -749,7 +721,12 @@ function windowNote(item: FlightWindow): string {
   return item.incomplete ? "данные требуют проверки" : updatedLabel.value;
 }
 
-function airportSub(entry: { count: number; total: number; incomplete: boolean; peak: number }): string {
+function airportSub(entry: {
+  count: number;
+  total: number;
+  incomplete: boolean;
+  peak: number;
+}): string {
   if (entry.count === 0) return "нет окон";
   if (entry.incomplete) return `≈ ${formatNumber(entry.total)} · уточняется`;
   return `пик ≈${formatNumber(entry.peak)}`;
@@ -781,16 +758,12 @@ function eventStatusLabel(card: EventCard): string {
 }
 
 function eventAccent(card: EventCard): string {
-  return card.isPeak ? "text-[#7452d6]" : "text-[#e85540]";
-}
-
-function eventBar(card: EventCard): string {
-  return card.isPeak ? "bg-[#8b6be0]" : "bg-[#ff6b57]";
+  return card.isPeak ? "text-[#d92d20]" : "text-[#0f1a2e]";
 }
 
 function eventPill(card: EventCard): string {
   return card.isPeak
-    ? "bg-[#f1ecff] text-[#6c4bc9] border-[#ddd2fb]"
+    ? "bg-[#fdecec] text-[#c22b22] border-[#f5c6c2]"
     : "bg-[#e9f7ef] text-[#1d7a51] border-[#c9ecd8]";
 }
 
@@ -861,8 +834,8 @@ onMounted(() => {
     const supports = (version: string): boolean =>
       Boolean(telegram?.isVersionAtLeast?.(version));
     if (supports("6.1")) {
-      telegram?.setHeaderColor?.("#f7f4f0");
-      telegram?.setBackgroundColor?.("#f7f4f0");
+      telegram?.setHeaderColor?.("#f4f6fa");
+      telegram?.setBackgroundColor?.("#f4f6fa");
     }
     if (supports("6.7")) {
       telegram?.disableVerticalSwipes?.();
@@ -891,127 +864,130 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="relative min-h-[100dvh] bg-[#f7f4f0] text-[#241f1c] antialiased">
-    <div class="tg-dots-bg pointer-events-none fixed inset-0"></div>
+  <div class="relative min-h-[100dvh] bg-[#f4f6fa] text-[#0f1a2e] antialiased">
     <div class="relative mx-auto flex min-h-[100dvh] w-full max-w-[430px] flex-col pb-28">
       <!-- Радар -->
       <template v-if="bottomTab === 'radar'">
         <header
-          class="flex items-start justify-between gap-3 px-4 pb-3 pt-[max(14px,env(safe-area-inset-top))]"
+          class="flex items-start justify-between gap-2 px-4 pb-3 pt-[max(14px,env(safe-area-inset-top))]"
         >
-          <button
-            type="button"
-            class="flex min-w-0 items-start gap-3 text-left focus-visible:outline-none"
-            @click="cityPickerOpen = true"
-          >
-            <span
-              class="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[#ff6b57] text-white shadow-[0_8px_20px_-8px_rgba(255,107,87,0.8)]"
+          <div class="min-w-0">
+            <h1 class="text-[28px] font-extrabold leading-none tracking-tight text-[#0f1a2e]">
+              Радар
+            </h1>
+            <div class="mt-2 flex items-center gap-1.5 text-[11px] text-[#7b8595]">
+              <span
+                class="h-1.5 w-1.5 rounded-full"
+                :class="loading ? 'animate-pulse bg-[#c3cad6]' : 'bg-[#2fa36b]'"
+              ></span>
+              {{ updatedLabel }}
+            </div>
+            <div
+              class="mt-0.5 text-[10px] font-bold uppercase tracking-[0.14em] text-[#c22b22]"
+            >
+              Telegram · {{ telegramLabel }}
+            </div>
+          </div>
+          <div class="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              class="inline-flex h-10 max-w-[170px] items-center gap-1.5 rounded-full border border-[#e3e8f0] bg-white px-3 text-sm font-bold text-[#0f1a2e] shadow-[0_6px_16px_-12px_rgba(15,26,46,0.5)] transition active:scale-95"
+              @click="cityPickerOpen = true"
             >
               <svg
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"
-                stroke-width="1.8"
+                stroke-width="1.9"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                class="h-4 w-4 shrink-0 text-[#d92d20]"
+                aria-hidden="true"
+              >
+                <path d="M12 21s7-5.2 7-11a7 7 0 1 0-14 0c0 5.8 7 11 7 11z" />
+                <circle cx="12" cy="10" r="2.3" />
+              </svg>
+              <span class="truncate">{{ cityName }}</span>
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                class="h-3.5 w-3.5 shrink-0 text-[#98a2b3]"
+                aria-hidden="true"
+              >
+                <path d="m6 9 6 6 6-6" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              aria-label="Обновить данные"
+              :disabled="refreshing"
+              class="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[#e3e8f0] bg-white text-[#d92d20] shadow-[0_6px_16px_-12px_rgba(15,26,46,0.5)] transition active:scale-95 disabled:opacity-50"
+              @click="refresh"
+            >
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
                 stroke-linecap="round"
                 stroke-linejoin="round"
                 class="h-5 w-5"
+                :class="{ 'animate-spin': refreshing }"
                 aria-hidden="true"
               >
-                <circle cx="12" cy="12" r="8" />
-                <circle cx="12" cy="12" r="3" />
-                <path d="M12 2v3M12 19v3M2 12h3M19 12h3" />
+                <path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6" />
               </svg>
-            </span>
-            <span class="min-w-0">
-              <span
-                class="flex items-center gap-1.5 text-[22px] font-bold leading-tight tracking-tight text-[#241f1c]"
-              >
-                <span class="truncate">{{ cityName }}</span>
-                <span class="text-[#ff6b57]">·</span>
-                <span>Радар</span>
-                <svg
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  class="h-3.5 w-3.5 text-[#a89c92]"
-                  aria-hidden="true"
-                >
-                  <path d="m6 9 6 6 6-6" />
-                </svg>
-              </span>
-              <span
-                class="mt-0.5 block text-[10px] font-semibold uppercase tracking-[0.18em] text-[#a89c92]"
-              >
-                Telegram · {{ telegramLabel }}
-              </span>
-              <span class="mt-1.5 flex items-center gap-1.5 text-[11px] text-[#91867d]">
-                <span
-                  class="h-1.5 w-1.5 rounded-full"
-                  :class="loading ? 'animate-pulse bg-[#c9bfb5]' : 'bg-[#2fa36b]'"
-                ></span>
-                {{ updatedLabel }}
-              </span>
-            </span>
-          </button>
-          <button
-            type="button"
-            aria-label="Обновить данные"
-            :disabled="refreshing"
-            class="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-[#e7ded5] bg-white text-[#5d554e] shadow-sm transition active:scale-95 disabled:opacity-50"
-            @click="refresh"
-          >
-            <svg
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.8"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              class="h-5 w-5"
-              :class="{ 'animate-spin': refreshing }"
-              aria-hidden="true"
-            >
-              <path d="M20 11a8 8 0 1 0-2.3 5.7M20 5v6h-6" />
-            </svg>
-          </button>
+            </button>
+          </div>
         </header>
 
         <!-- Сводка: события -->
         <section
           v-if="activeTab === 'events' && nearestEvent"
-          class="mx-4 rounded-2xl border border-[#ffd4cc] bg-[#fff4f1] px-4 py-3"
+          class="mx-4 rounded-3xl border border-[#e6eaf1] bg-white px-4 py-4 shadow-[0_12px_30px_-24px_rgba(15,26,46,0.45)]"
         >
           <div class="flex items-start justify-between gap-3">
             <div class="min-w-0">
-              <div
-                class="text-[10px] font-bold uppercase tracking-[0.16em] text-[#e85540]"
-              >
+              <div class="text-[10px] font-bold uppercase tracking-[0.14em] text-[#98a2b3]">
                 {{ nearestEvent.peak ? "Ближайший пик выхода" : "Ближайшее событие" }}
               </div>
-              <div class="mt-0.5 text-[11px] font-medium text-[#a89c92]">
+              <div class="mt-0.5 text-[11px] font-medium text-[#98a2b3]">
                 {{ dateShort(nearestEvent.card.dateKey) }}
               </div>
-              <div class="mt-0.5 flex items-baseline gap-2">
-                <span class="font-mono text-2xl font-bold tracking-tight text-[#241f1c]">
-                  {{ nearestEvent.card.windowLabel === "Весь день" ? "Весь день" : nearestEvent.card.windowLabel.split("–")[0] }}
+              <div class="mt-1 flex items-baseline gap-2">
+                <span class="font-mono text-[30px] font-extrabold leading-none tracking-tight text-[#0f1a2e]">
+                  {{
+                    nearestEvent.card.windowLabel === "Весь день"
+                      ? "День"
+                      : nearestEvent.card.windowLabel.split("–")[0]
+                  }}
                 </span>
-                <span class="truncate text-sm font-semibold text-[#4c443d]">
-                  {{ nearestEvent.card.title }}
-                </span>
+              </div>
+              <div class="mt-1 truncate text-sm font-semibold text-[#5b6474]">
+                {{ nearestEvent.card.title }}
               </div>
             </div>
             <div class="shrink-0 text-right">
               <div
-                class="font-mono text-2xl font-bold leading-tight"
-                :class="nearestEvent.peak ? 'text-[#7452d6]' : 'text-[#ff6b57]'"
+                class="font-mono text-[28px] font-extrabold leading-none"
+                :class="nearestEvent.peak ? 'text-[#d92d20]' : 'text-[#0f1a2e]'"
               >
-                {{ nearestEvent.card.hasEstimate ? `≈${formatNumber(nearestEvent.card.expected)}` : "≈ —" }}
+                {{
+                  nearestEvent.card.hasEstimate
+                    ? `≈${formatNumber(nearestEvent.card.expected)}`
+                    : "≈ —"
+                }}
               </div>
-              <div class="text-[10px] text-[#91867d]">
-                {{ nearestEvent.card.exitWindow ? "зрителей" : attendanceScopeLabel(nearestEvent.card.scope) }}
+              <div class="mt-1 text-[10px] text-[#98a2b3]">
+                {{
+                  nearestEvent.card.exitWindow
+                    ? "зрителей"
+                    : attendanceScopeLabel(nearestEvent.card.scope)
+                }}
               </div>
             </div>
           </div>
@@ -1020,66 +996,53 @@ onBeforeUnmount(() => {
         <!-- Сводка: окна аэропортов -->
         <section
           v-else-if="activeTab !== 'events' && nearestWindow"
-          class="mx-4 rounded-2xl border border-[#ffd4cc] bg-[#fff4f1] px-4 py-3"
+          class="mx-4 rounded-3xl border border-[#e6eaf1] bg-white px-4 py-4 shadow-[0_12px_30px_-24px_rgba(15,26,46,0.45)]"
         >
           <div class="flex items-start justify-between gap-3">
             <div class="min-w-0">
-              <div
-                class="text-[10px] font-bold uppercase tracking-[0.16em] text-[#e85540]"
-              >
+              <div class="text-[10px] font-bold uppercase tracking-[0.14em] text-[#98a2b3]">
                 Ближайшее окно
               </div>
-              <div class="mt-1 flex items-baseline gap-2">
-                <span class="font-mono text-2xl font-bold tracking-tight text-[#241f1c]">
-                  {{ formatMinutes(nearestWindow.slotStart) }}
-                </span>
-                <span class="truncate text-sm font-semibold text-[#4c443d]">
-                  {{ nearestWindow.locationName }}
-                </span>
+              <div class="mt-1 font-mono text-[30px] font-extrabold leading-none tracking-tight text-[#0f1a2e]">
+                {{ formatMinutes(nearestWindow.slotStart) }}
+              </div>
+              <div class="mt-1 truncate text-sm font-semibold text-[#5b6474]">
+                {{ nearestWindow.locationName }}
               </div>
             </div>
             <div class="shrink-0 text-right">
               <div
-                class="font-mono text-2xl font-bold leading-tight"
+                class="font-mono text-[28px] font-extrabold leading-none"
                 :class="windowToneClass(nearestWindow)"
               >
                 {{ estimateText(nearestWindow) }}
               </div>
-              <div class="text-[10px] text-[#91867d]">
+              <div class="mt-1 text-[10px] text-[#98a2b3]">
                 {{ nearestWindow.incomplete ? "неполная оценка" : "чел." }}
               </div>
             </div>
           </div>
         </section>
 
-        <nav class="mt-4 flex items-stretch border-b border-[#e8e0d8] px-3">
+        <div class="mx-4 mt-3 grid grid-cols-3 gap-1.5 rounded-2xl border border-[#e6eaf1] bg-white p-1.5 shadow-[0_8px_20px_-18px_rgba(15,26,46,0.45)]">
           <button
             v-for="tab in tabs"
             :key="tab.id"
             type="button"
-            class="relative flex flex-1 items-center justify-center gap-1.5 pb-2.5 pt-1.5 text-xs font-semibold transition"
-            :class="activeTab === tab.id ? 'text-[#e85540]' : 'text-[#91867d]'"
+            class="flex h-9 items-center justify-center gap-1.5 rounded-xl text-xs font-bold transition"
+            :class="
+              activeTab === tab.id
+                ? 'bg-[#fdecec] text-[#c22b22]'
+                : 'text-[#7b8595] active:bg-[#f4f6fa]'
+            "
             @click="activeTab = tab.id"
           >
             <svg
-              v-if="tab.id === 'all'"
+              v-if="tab.id === 'airports'"
               viewBox="0 0 24 24"
               fill="none"
               stroke="currentColor"
-              stroke-width="1.8"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              class="h-3.5 w-3.5"
-              aria-hidden="true"
-            >
-              <path d="M4 6h16M4 12h16M4 18h10" />
-            </svg>
-            <svg
-              v-else-if="tab.id === 'airports'"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.8"
+              stroke-width="1.9"
               stroke-linecap="round"
               stroke-linejoin="round"
               class="h-3.5 w-3.5"
@@ -1090,11 +1053,11 @@ onBeforeUnmount(() => {
               />
             </svg>
             <svg
-              v-else
+              v-else-if="tab.id === 'events'"
               viewBox="0 0 24 24"
               fill="none"
               stroke="currentColor"
-              stroke-width="1.8"
+              stroke-width="1.9"
               stroke-linecap="round"
               stroke-linejoin="round"
               class="h-3.5 w-3.5"
@@ -1103,13 +1066,22 @@ onBeforeUnmount(() => {
               <rect x="3" y="5" width="18" height="16" rx="3" />
               <path d="M8 3v4M16 3v4M3 10h18" />
             </svg>
+            <svg
+              v-else
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.9"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              class="h-3.5 w-3.5"
+              aria-hidden="true"
+            >
+              <path d="M4 6h16M4 12h16M4 18h10" />
+            </svg>
             {{ tab.label }}
-            <span
-              v-if="activeTab === tab.id"
-              class="absolute inset-x-3 bottom-0 h-0.5 rounded-full bg-[#ff6b57]"
-            ></span>
           </button>
-        </nav>
+        </div>
 
         <div class="mt-3 flex-1 space-y-3 px-4">
           <!-- Фильтры аэропортов -->
@@ -1122,13 +1094,13 @@ onBeforeUnmount(() => {
               class="shrink-0 rounded-xl border px-3 py-2 text-left transition"
               :class="
                 airportFilter === 'all'
-                  ? 'border-[#ff8b7b] bg-[#fff0ec] text-[#241f1c]'
-                  : 'border-[#e8e0d8] bg-white text-[#5d554e]'
+                  ? 'border-[#f3b3ae] bg-[#fdecec] text-[#c22b22]'
+                  : 'border-[#e6eaf1] bg-white text-[#0f1a2e]'
               "
               @click="airportFilter = 'all'"
             >
               <div class="text-xs font-bold">Все</div>
-              <div class="mt-0.5 text-[10px] text-[#91867d]">
+              <div class="mt-0.5 text-[10px] text-[#7b8595]">
                 {{
                   windows.length
                     ? `≈ ${formatNumber(totalWindowEstimate)}${anyWindowIncomplete ? " · уточняется" : ""}`
@@ -1143,13 +1115,13 @@ onBeforeUnmount(() => {
               class="shrink-0 rounded-xl border px-3 py-2 text-left transition"
               :class="
                 airportFilter === entry.id
-                  ? 'border-[#ff8b7b] bg-[#fff0ec] text-[#241f1c]'
-                  : 'border-[#e8e0d8] bg-white text-[#5d554e]'
+                  ? 'border-[#f3b3ae] bg-[#fdecec] text-[#c22b22]'
+                  : 'border-[#e6eaf1] bg-white text-[#0f1a2e]'
               "
               @click="airportFilter = entry.id"
             >
               <div class="text-xs font-bold">{{ entry.name }}</div>
-              <div class="mt-0.5 text-[10px] text-[#91867d]">{{ airportSub(entry) }}</div>
+              <div class="mt-0.5 text-[10px] text-[#7b8595]">{{ airportSub(entry) }}</div>
             </button>
           </div>
 
@@ -1162,11 +1134,11 @@ onBeforeUnmount(() => {
               v-for="range in eventRanges"
               :key="range.id"
               type="button"
-              class="h-10 rounded-xl border text-xs font-semibold transition"
+              class="h-10 rounded-xl border text-xs font-bold transition"
               :class="
                 eventRange === range.id
-                  ? 'border-[#ff8b7b] bg-[#fff0ec] text-[#e85540]'
-                  : 'border-[#e8e0d8] bg-white text-[#7b7168]'
+                  ? 'border-[#f3b3ae] bg-[#fdecec] text-[#c22b22]'
+                  : 'border-[#e6eaf1] bg-white text-[#5b6474]'
               "
               @click="eventRange = range.id"
             >
@@ -1178,18 +1150,18 @@ onBeforeUnmount(() => {
             <div
               v-for="index in 3"
               :key="index"
-              class="h-36 animate-pulse rounded-2xl border border-[#eee6de] bg-white"
+              class="h-36 animate-pulse rounded-2xl border border-[#e6eaf1] bg-white"
             ></div>
           </div>
 
           <div
             v-else-if="error"
-            class="rounded-2xl border border-[#ffd4cc] bg-[#fff4f1] p-4 text-center"
+            class="rounded-2xl border border-[#f5c6c2] bg-[#fef3f2] p-4 text-center"
           >
-            <p class="text-sm text-[#c23f2e]">{{ error }}</p>
+            <p class="text-sm text-[#c22b22]">{{ error }}</p>
             <button
               type="button"
-              class="mt-3 inline-flex h-9 items-center rounded-xl bg-[#ff6b57] px-4 text-xs font-semibold text-white"
+              class="mt-3 inline-flex h-9 items-center rounded-xl bg-[#d92d20] px-4 text-xs font-bold text-white"
               @click="bootstrap"
             >
               Повторить
@@ -1200,53 +1172,47 @@ onBeforeUnmount(() => {
             <template v-if="activeTab === 'all' || activeTab === 'airports'">
               <div
                 v-if="!visibleWindows.length"
-                class="rounded-2xl border border-[#ebe4dc] bg-white p-6 text-center text-sm text-[#91867d]"
+                class="rounded-2xl border border-[#e6eaf1] bg-white p-6 text-center text-sm text-[#7b8595]"
               >
                 На {{ flightsDate ? dateFull(flightsDate) : "сегодня" }} прилётов нет.
               </div>
               <article
                 v-for="item in visibleWindows"
                 :key="item.id"
-                class="relative overflow-hidden rounded-2xl border bg-white p-4 pl-5 shadow-[0_10px_30px_-24px_rgba(36,31,28,0.35)]"
-                :class="windowCardClass(item)"
+                class="rounded-2xl border border-[#e6eaf1] bg-white p-4 shadow-[0_10px_28px_-24px_rgba(15,26,46,0.4)]"
               >
-                <span class="absolute inset-y-0 left-0 w-1" :class="windowBarClass(item)"></span>
                 <div class="flex items-start justify-between gap-3">
                   <div class="min-w-0 flex-1">
-                    <div
-                      class="text-[10px] font-bold uppercase tracking-[0.16em] text-[#a89c92]"
-                    >
+                    <div class="text-[10px] font-bold uppercase tracking-[0.15em] text-[#98a2b3]">
                       Окно
                     </div>
-                    <div
-                      class="mt-0.5 font-mono text-[26px] font-bold leading-tight tracking-tight text-[#241f1c]"
-                    >
+                    <div class="mt-1 font-mono text-[26px] font-extrabold leading-tight tracking-tight text-[#0f1a2e]">
                       {{ item.label }}
                     </div>
                   </div>
                   <div class="shrink-0 text-right">
                     <div
-                      class="font-mono text-[26px] font-bold leading-none"
+                      class="font-mono text-[26px] font-extrabold leading-none"
                       :class="windowToneClass(item)"
                     >
                       {{ estimateText(item) }}
                     </div>
-                    <div class="mt-1 text-[10px] leading-tight text-[#91867d]">
+                    <div class="mt-1 text-[10px] leading-tight text-[#98a2b3]">
                       {{ item.incomplete ? "неполная оценка" : "по вместимости" }}
                     </div>
                   </div>
                 </div>
                 <div class="mt-3 flex items-end justify-between gap-3">
                   <div class="min-w-0">
-                    <div class="truncate text-[17px] font-bold text-[#241f1c]">
+                    <div class="truncate text-[17px] font-bold text-[#0f1a2e]">
                       {{ item.locationName }}
                     </div>
-                    <div class="mt-0.5 text-xs text-[#91867d]">
+                    <div class="mt-0.5 text-xs text-[#7b8595]">
                       {{ item.flights.length }}
                       {{ plural(item.flights.length, "рейс", "рейса", "рейсов") }} · выход
                       пассажиров
                     </div>
-                    <div class="mt-2 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px]">
+                    <div class="mt-2 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px]">
                       <span
                         class="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide"
                         :class="windowPillClass(item)"
@@ -1254,14 +1220,14 @@ onBeforeUnmount(() => {
                         <span class="h-1.5 w-1.5 rounded-full bg-current"></span>
                         {{ windowStatusText(item) }}
                       </span>
-                      <span class="text-[#a89c92]">{{ windowNote(item) }}</span>
+                      <span class="text-[#98a2b3]">{{ windowNote(item) }}</span>
                     </div>
                   </div>
                   <button
                     type="button"
                     :aria-label="isFavorite(item.id) ? 'Убрать из избранного' : 'В избранное'"
-                    class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#eee6de] bg-[#faf7f4] transition active:scale-90"
-                    :class="isFavorite(item.id) ? 'text-[#ff6b57]' : 'text-[#a89c92]'"
+                    class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#e6eaf1] bg-[#f8fafc] transition active:scale-90"
+                    :class="isFavorite(item.id) ? 'text-[#d92d20]' : 'text-[#98a2b3]'"
                     @click="toggleFavorite(windowFavorite(item))"
                   >
                     <svg
@@ -1288,45 +1254,43 @@ onBeforeUnmount(() => {
                 v-if="activeTab === 'all'"
                 class="flex items-center justify-between px-1 pt-2"
               >
-                <h2 class="text-sm font-bold text-[#241f1c]">События</h2>
-                <span class="text-[11px] text-[#a89c92]">ближайшие</span>
+                <h2 class="text-sm font-extrabold text-[#0f1a2e]">События</h2>
+                <span class="text-[11px] text-[#98a2b3]">ближайшие</span>
               </div>
               <div
                 v-if="!filteredEventCards.length"
-                class="rounded-2xl border border-[#ebe4dc] bg-white p-6 text-center text-sm text-[#91867d]"
+                class="rounded-2xl border border-[#e6eaf1] bg-white p-6 text-center text-sm text-[#7b8595]"
               >
                 Событий за выбранный период нет.
               </div>
               <article
                 v-for="card in filteredEventCards"
                 :key="card.id"
-                class="relative overflow-hidden rounded-2xl border border-[#ebe4dc] bg-white p-4 pl-5 shadow-[0_10px_30px_-24px_rgba(36,31,28,0.35)]"
+                class="rounded-2xl border border-[#e6eaf1] bg-white p-4 shadow-[0_10px_28px_-24px_rgba(15,26,46,0.4)]"
               >
-                <span class="absolute inset-y-0 left-0 w-1" :class="eventBar(card)"></span>
                 <div class="flex items-start justify-between gap-3">
                   <div class="min-w-0 flex-1">
                     <div
-                      class="text-[10px] font-bold uppercase tracking-[0.16em] text-[#e85540]"
+                      class="text-[10px] font-bold uppercase tracking-[0.15em]"
+                      :class="card.exitWindow ? 'text-[#d92d20]' : 'text-[#98a2b3]'"
                     >
                       {{ eventTopLabel(card) }}
                     </div>
-                    <div class="mt-0.5 text-[11px] font-medium text-[#a89c92]">
+                    <div class="mt-0.5 text-[11px] font-medium text-[#98a2b3]">
                       {{ card.dateLabel }}
                     </div>
-                    <div
-                      class="mt-0.5 font-mono text-[26px] font-bold leading-tight tracking-tight text-[#241f1c]"
-                    >
+                    <div class="mt-0.5 font-mono text-[26px] font-extrabold leading-tight tracking-tight text-[#0f1a2e]">
                       {{ card.windowLabel }}
                     </div>
                   </div>
                   <div class="shrink-0 text-right">
                     <div
-                      class="font-mono text-[26px] font-bold leading-none"
+                      class="font-mono text-[26px] font-extrabold leading-none"
                       :class="eventAccent(card)"
                     >
                       {{ card.hasEstimate ? `≈ ${formatNumber(card.expected)}` : "≈ —" }}
                     </div>
-                    <div class="mt-1 max-w-[86px] text-[10px] leading-tight text-[#91867d]">
+                    <div class="mt-1 max-w-[86px] text-[10px] leading-tight text-[#98a2b3]">
                       {{ eventEstimateCaption(card) }}
                     </div>
                   </div>
@@ -1334,15 +1298,15 @@ onBeforeUnmount(() => {
 
                 <div class="mt-3 flex items-start justify-between gap-3">
                   <div class="min-w-0 flex-1">
-                    <h3 class="text-[16px] font-bold leading-snug text-[#241f1c]">
+                    <h3 class="text-[16px] font-bold leading-snug text-[#0f1a2e]">
                       {{ card.title }}
                     </h3>
-                    <p v-if="card.metaLine" class="mt-1 text-xs leading-relaxed text-[#7b7168]">
+                    <p v-if="card.metaLine" class="mt-1 text-xs leading-relaxed text-[#7b8595]">
                       {{ card.metaLine }}
                     </p>
                     <p
                       v-if="card.address"
-                      class="mt-1.5 flex items-start gap-1.5 text-xs leading-relaxed text-[#5d554e]"
+                      class="mt-1.5 flex items-start gap-1.5 text-xs leading-relaxed text-[#5b6474]"
                     >
                       <svg
                         viewBox="0 0 24 24"
@@ -1351,7 +1315,7 @@ onBeforeUnmount(() => {
                         stroke-width="1.8"
                         stroke-linecap="round"
                         stroke-linejoin="round"
-                        class="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#ff6b57]"
+                        class="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#d92d20]"
                         aria-hidden="true"
                       >
                         <path d="M12 21s7-5.2 7-11a7 7 0 1 0-14 0c0 5.8 7 11 7 11z" />
@@ -1359,9 +1323,9 @@ onBeforeUnmount(() => {
                       </svg>
                       <span>{{ card.address }}</span>
                     </p>
-                    <div class="mt-2.5 text-[11px] leading-relaxed text-[#7b7168]">
-                      <span class="font-semibold text-[#4c443d]">{{ eventAudienceLine(card) }}</span>
-                      <span v-if="eventRangeLine(card)" class="ml-1.5 text-[#a89c92]">
+                    <div class="mt-2.5 text-[11px] leading-relaxed text-[#7b8595]">
+                      <span class="font-bold text-[#0f1a2e]">{{ eventAudienceLine(card) }}</span>
+                      <span v-if="eventRangeLine(card)" class="ml-1.5 text-[#98a2b3]">
                         {{ eventRangeLine(card) }}
                       </span>
                     </div>
@@ -1373,7 +1337,7 @@ onBeforeUnmount(() => {
                         <span class="h-1.5 w-1.5 rounded-full bg-current"></span>
                         {{ eventStatusLabel(card) }}
                       </span>
-                      <span class="text-[#a89c92]">{{ updatedLabel }}</span>
+                      <span class="text-[#98a2b3]">{{ updatedLabel }}</span>
                     </div>
                   </div>
                   <button
@@ -1383,18 +1347,20 @@ onBeforeUnmount(() => {
                         ? 'Убрать из избранного'
                         : 'В избранное'
                     "
-                    class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#eee6de] bg-[#faf7f4] transition active:scale-90"
+                    class="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[#e6eaf1] bg-[#f8fafc] transition active:scale-90"
                     :class="
                       isFavorite(`event:${cityId}:${card.item.uid}`)
-                        ? 'text-[#ff6b57]'
-                        : 'text-[#a89c92]'
+                        ? 'text-[#d92d20]'
+                        : 'text-[#98a2b3]'
                     "
                     @click="toggleFavorite(eventFavorite(card))"
                   >
                     <svg
                       viewBox="0 0 24 24"
                       :fill="
-                        isFavorite(`event:${cityId}:${card.item.uid}`) ? 'currentColor' : 'none'
+                        isFavorite(`event:${cityId}:${card.item.uid}`)
+                          ? 'currentColor'
+                          : 'none'
                       "
                       stroke="currentColor"
                       stroke-width="1.7"
@@ -1413,7 +1379,7 @@ onBeforeUnmount(() => {
                 <div class="mt-3 grid grid-cols-2 gap-2">
                   <button
                     type="button"
-                    class="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-[#eee6de] bg-white text-xs font-semibold text-[#5d554e] transition active:scale-[0.98]"
+                    class="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-[#e6eaf1] bg-white text-xs font-bold text-[#5b6474] transition active:scale-[0.98]"
                     @click="copyEvent(card)"
                   >
                     <svg
@@ -1434,7 +1400,7 @@ onBeforeUnmount(() => {
                   <button
                     type="button"
                     :disabled="!card.address"
-                    class="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-[#ffb3a7] bg-[#fff4f1] text-xs font-semibold text-[#e85540] transition active:scale-[0.98] disabled:opacity-40"
+                    class="inline-flex h-10 items-center justify-center gap-1.5 rounded-xl border border-[#f3b3ae] bg-[#fef3f2] text-xs font-bold text-[#c22b22] transition active:scale-[0.98] disabled:opacity-40"
                     @click="openNavigator(card)"
                   >
                     <svg
@@ -1461,18 +1427,20 @@ onBeforeUnmount(() => {
       <!-- Избранное -->
       <template v-else-if="bottomTab === 'favorites'">
         <header class="px-4 pb-3 pt-[max(14px,env(safe-area-inset-top))]">
-          <h1 class="text-[22px] font-bold tracking-tight text-[#241f1c]">Избранное</h1>
-          <p class="mt-1 text-xs text-[#91867d]">
+          <h1 class="text-[28px] font-extrabold leading-none tracking-tight text-[#0f1a2e]">
+            Избранное
+          </h1>
+          <p class="mt-2 text-xs text-[#7b8595]">
             Окна аэропортов и события, отмеченные звёздочкой
           </p>
         </header>
         <div class="space-y-3 px-4">
           <div
             v-if="!favorites.length"
-            class="rounded-2xl border border-[#ebe4dc] bg-white p-6 text-center"
+            class="rounded-2xl border border-[#e6eaf1] bg-white p-6 text-center"
           >
             <div
-              class="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#fff0ec] text-[#ff6b57]"
+              class="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#fdecec] text-[#d92d20]"
             >
               <svg
                 viewBox="0 0 24 24"
@@ -1487,33 +1455,33 @@ onBeforeUnmount(() => {
                 <path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z" />
               </svg>
             </div>
-            <p class="mt-3 text-sm font-semibold text-[#4c443d]">Пока пусто</p>
-            <p class="mt-1 text-xs leading-relaxed text-[#91867d]">
+            <p class="mt-3 text-sm font-bold text-[#0f1a2e]">Пока пусто</p>
+            <p class="mt-1 text-xs leading-relaxed text-[#7b8595]">
               Нажмите на звёздочку в карточке окна или события — оно появится здесь.
             </p>
           </div>
           <article
             v-for="item in favorites"
             :key="item.id"
-            class="rounded-2xl border border-[#ebe4dc] bg-white p-4 shadow-[0_10px_30px_-24px_rgba(36,31,28,0.35)]"
+            class="rounded-2xl border border-[#e6eaf1] bg-white p-4 shadow-[0_10px_28px_-24px_rgba(15,26,46,0.4)]"
           >
             <div class="flex items-start justify-between gap-3">
               <div class="min-w-0">
-                <div
-                  class="text-[10px] font-bold uppercase tracking-[0.16em] text-[#a89c92]"
-                >
+                <div class="text-[10px] font-bold uppercase tracking-[0.15em] text-[#98a2b3]">
                   {{ item.cityName }} · {{ item.type === "window" ? "Окно" : "Событие" }}
                 </div>
-                <div class="mt-1 text-sm font-bold text-[#241f1c]">{{ item.title }}</div>
-                <div class="mt-0.5 text-xs text-[#7b7168]">{{ item.subtitle }}</div>
-                <div class="mt-1.5 text-[11px] text-[#a89c92]">{{ item.meta }}</div>
+                <div class="mt-1 text-sm font-bold text-[#0f1a2e]">{{ item.title }}</div>
+                <div class="mt-0.5 text-xs text-[#7b8595]">{{ item.subtitle }}</div>
+                <div class="mt-1.5 text-[11px] text-[#98a2b3]">{{ item.meta }}</div>
               </div>
               <div class="flex shrink-0 flex-col items-end gap-2">
-                <div class="font-mono text-xl font-bold text-[#e85540]">{{ item.estimate }}</div>
+                <div class="font-mono text-xl font-extrabold text-[#d92d20]">
+                  {{ item.estimate }}
+                </div>
                 <button
                   type="button"
                   aria-label="Убрать из избранного"
-                  class="flex h-9 w-9 items-center justify-center rounded-xl border border-[#eee6de] bg-[#faf7f4] text-[#ff6b57] transition active:scale-90"
+                  class="flex h-9 w-9 items-center justify-center rounded-xl border border-[#e6eaf1] bg-[#f8fafc] text-[#d92d20] transition active:scale-90"
                   @click="toggleFavorite(item)"
                 >
                   <svg
@@ -1540,11 +1508,13 @@ onBeforeUnmount(() => {
       <!-- Профиль -->
       <template v-else>
         <header class="px-4 pb-3 pt-[max(14px,env(safe-area-inset-top))]">
-          <h1 class="text-[22px] font-bold tracking-tight text-[#241f1c]">Профиль</h1>
-          <p class="mt-1 text-xs text-[#91867d]">Avio · Telegram Mini App</p>
+          <h1 class="text-[28px] font-extrabold leading-none tracking-tight text-[#0f1a2e]">
+            Профиль
+          </h1>
+          <p class="mt-2 text-xs text-[#7b8595]">Avio · Telegram Mini App</p>
         </header>
         <div class="space-y-3 px-4">
-          <section class="rounded-2xl border border-[#ebe4dc] bg-white p-4">
+          <section class="rounded-2xl border border-[#e6eaf1] bg-white p-4">
             <div class="flex items-center gap-3">
               <img
                 v-if="user?.photo_url"
@@ -1554,25 +1524,25 @@ onBeforeUnmount(() => {
               />
               <div
                 v-else
-                class="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#fff0ec] text-base font-bold text-[#ff6b57]"
+                class="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#fdecec] text-base font-bold text-[#d92d20]"
               >
                 {{ (user?.first_name || "A").slice(0, 1) }}
               </div>
               <div class="min-w-0">
-                <div class="truncate text-base font-bold text-[#241f1c]">
+                <div class="truncate text-base font-bold text-[#0f1a2e]">
                   {{
                     [user?.first_name, user?.last_name].filter(Boolean).join(" ") || "Гость"
                   }}
                 </div>
-                <div class="truncate text-xs text-[#91867d]">
+                <div class="truncate text-xs text-[#7b8595]">
                   {{ user?.username ? `@${user.username}` : "Открыто вне Telegram" }}
                 </div>
               </div>
             </div>
           </section>
 
-          <section class="rounded-2xl border border-[#ebe4dc] bg-white p-4">
-            <div class="text-[10px] font-bold uppercase tracking-[0.16em] text-[#a89c92]">
+          <section class="rounded-2xl border border-[#e6eaf1] bg-white p-4">
+            <div class="text-[10px] font-bold uppercase tracking-[0.15em] text-[#98a2b3]">
               Город
             </div>
             <div class="mt-2.5 flex flex-wrap gap-2">
@@ -1580,81 +1550,56 @@ onBeforeUnmount(() => {
                 v-for="city in cities"
                 :key="city.id"
                 type="button"
-                class="inline-flex h-9 items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold transition"
+                class="inline-flex h-9 items-center gap-1.5 rounded-full border px-3.5 text-xs font-bold transition"
                 :class="
                   city.id === cityId
-                    ? 'border-[#ff8b7b] bg-[#fff0ec] text-[#e85540]'
-                    : 'border-[#e8e0d8] bg-[#faf7f4] text-[#7b7168]'
+                    ? 'border-[#f3b3ae] bg-[#fdecec] text-[#c22b22]'
+                    : 'border-[#e6eaf1] bg-[#f8fafc] text-[#5b6474]'
                 "
                 @click="chooseCityFromProfile(city.id)"
               >
                 {{ city.name }}
               </button>
             </div>
-            <div class="mt-3 flex items-center justify-between text-xs text-[#91867d]">
+            <div class="mt-3 flex items-center justify-between text-xs text-[#7b8595]">
               <span>Часовой пояс</span>
-              <span class="font-mono text-[#5d554e]">{{ timezone }}</span>
+              <span class="font-mono text-[#5b6474]">{{ timezone }}</span>
             </div>
           </section>
 
           <section class="grid grid-cols-3 gap-2">
-            <div class="rounded-2xl border border-[#ebe4dc] bg-white p-3 text-center">
-              <div class="font-mono text-xl font-bold text-[#241f1c]">{{ windows.length }}</div>
-              <div class="mt-0.5 text-[10px] text-[#a89c92]">окон</div>
+            <div class="rounded-2xl border border-[#e6eaf1] bg-white p-3 text-center">
+              <div class="font-mono text-xl font-extrabold text-[#0f1a2e]">
+                {{ windows.length }}
+              </div>
+              <div class="mt-0.5 text-[10px] text-[#98a2b3]">окон</div>
             </div>
-            <div class="rounded-2xl border border-[#ebe4dc] bg-white p-3 text-center">
-              <div class="font-mono text-xl font-bold text-[#241f1c]">{{ events.length }}</div>
-              <div class="mt-0.5 text-[10px] text-[#a89c92]">событий</div>
+            <div class="rounded-2xl border border-[#e6eaf1] bg-white p-3 text-center">
+              <div class="font-mono text-xl font-extrabold text-[#0f1a2e]">
+                {{ events.length }}
+              </div>
+              <div class="mt-0.5 text-[10px] text-[#98a2b3]">событий</div>
             </div>
-            <div class="rounded-2xl border border-[#ebe4dc] bg-white p-3 text-center">
-              <div class="font-mono text-xl font-bold text-[#e85540]">{{ favorites.length }}</div>
-              <div class="mt-0.5 text-[10px] text-[#a89c92]">в избранном</div>
+            <div class="rounded-2xl border border-[#e6eaf1] bg-white p-3 text-center">
+              <div class="font-mono text-xl font-extrabold text-[#d92d20]">
+                {{ favorites.length }}
+              </div>
+              <div class="mt-0.5 text-[10px] text-[#98a2b3]">в избранном</div>
             </div>
           </section>
 
-          <section class="overflow-hidden rounded-2xl border border-[#ebe4dc] bg-white">
-            <a
-              href="/"
-              class="flex items-center justify-between border-b border-[#f1eae3] px-4 py-3.5 text-sm font-medium text-[#4c443d] active:bg-[#faf7f4]"
-            >
-              Открыть полное табло
-              <svg
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.7"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                class="h-4 w-4 text-[#a89c92]"
-                aria-hidden="true"
-              >
-                <path d="m9 18 6-6-6-6" />
-              </svg>
-            </a>
-            <a
-              href="/api/docs"
-              target="_blank"
-              rel="noopener noreferrer"
-              class="flex items-center justify-between px-4 py-3.5 text-sm font-medium text-[#4c443d] active:bg-[#faf7f4]"
-            >
-              Документация API
-              <svg
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.7"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                class="h-4 w-4 text-[#a89c92]"
-                aria-hidden="true"
-              >
-                <path d="m9 18 6-6-6-6" />
-              </svg>
-            </a>
+          <section class="rounded-2xl border border-[#e6eaf1] bg-white p-4">
+            <div class="text-[10px] font-bold uppercase tracking-[0.15em] text-[#98a2b3]">
+              О приложении
+            </div>
+            <p class="mt-2 text-xs leading-relaxed text-[#5b6474]">
+              Avio Radar — окна прилётов по аэропортам, оценка пассажиропотока и события
+              городов. Данные обновляются автоматически каждую минуту.
+            </p>
+            <p class="mt-2 text-[11px] text-[#98a2b3]">
+              {{ formatFavoriteDate() }} · Avio
+            </p>
           </section>
-          <p class="px-1 text-center text-[11px] text-[#b3a89f]">
-            {{ formatFavoriteDate() }} · данные обновляются автоматически
-          </p>
         </div>
       </template>
     </div>
@@ -1662,19 +1607,19 @@ onBeforeUnmount(() => {
     <!-- Выбор города -->
     <div
       v-if="cityPickerOpen"
-      class="fixed inset-0 z-50 bg-[#241f1c]/40 backdrop-blur-sm"
+      class="fixed inset-0 z-50 bg-[#0f1a2e]/40 backdrop-blur-sm"
       @click.self="cityPickerOpen = false"
     >
       <div
-        class="absolute inset-x-0 bottom-0 mx-auto max-w-[430px] rounded-t-3xl border-t border-[#eee6de] bg-white px-4 pb-[max(18px,env(safe-area-inset-bottom))] pt-3 shadow-2xl"
+        class="absolute inset-x-0 bottom-0 mx-auto max-w-[430px] rounded-t-3xl border-t border-[#e6eaf1] bg-white px-4 pb-[max(18px,env(safe-area-inset-bottom))] pt-3 shadow-2xl"
       >
-        <div class="mx-auto h-1 w-10 rounded-full bg-[#e2d9d0]"></div>
+        <div class="mx-auto h-1 w-10 rounded-full bg-[#dfe4ec]"></div>
         <div class="mt-3 flex items-center justify-between px-1">
-          <h2 class="text-base font-bold text-[#241f1c]">Выберите город</h2>
+          <h2 class="text-base font-extrabold text-[#0f1a2e]">Выберите город</h2>
           <button
             type="button"
             aria-label="Закрыть"
-            class="flex h-8 w-8 items-center justify-center rounded-lg text-[#91867d] active:bg-[#faf7f4]"
+            class="flex h-8 w-8 items-center justify-center rounded-lg text-[#7b8595] active:bg-[#f4f6fa]"
             @click="cityPickerOpen = false"
           >
             <svg
@@ -1699,18 +1644,18 @@ onBeforeUnmount(() => {
             class="rounded-2xl border px-3.5 py-3 text-left transition active:scale-[0.98]"
             :class="
               city.id === cityId
-                ? 'border-[#ff8b7b] bg-[#fff0ec]'
-                : 'border-[#e8e0d8] bg-[#faf7f4]'
+                ? 'border-[#f3b3ae] bg-[#fdecec]'
+                : 'border-[#e6eaf1] bg-[#f8fafc]'
             "
             @click="chooseCity(city.id)"
           >
             <div
               class="text-sm font-bold"
-              :class="city.id === cityId ? 'text-[#e85540]' : 'text-[#241f1c]'"
+              :class="city.id === cityId ? 'text-[#c22b22]' : 'text-[#0f1a2e]'"
             >
               {{ city.name }}
             </div>
-            <div class="mt-0.5 text-[10px] font-medium uppercase tracking-wide text-[#a89c92]">
+            <div class="mt-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#98a2b3]">
               {{ cityCode(city) }}
             </div>
           </button>
@@ -1722,34 +1667,34 @@ onBeforeUnmount(() => {
     <div
       v-if="toast"
       role="status"
-      class="fixed bottom-24 left-1/2 z-50 -translate-x-1/2 rounded-full bg-[#241f1c] px-4 py-2 text-xs font-semibold text-white shadow-lg"
+      class="fixed bottom-24 left-1/2 z-50 -translate-x-1/2 rounded-full bg-[#0f1a2e] px-4 py-2 text-xs font-bold text-white shadow-lg"
     >
       {{ toast }}
     </div>
 
     <!-- Нижняя навигация -->
     <nav
-      class="fixed bottom-0 left-1/2 z-40 w-full max-w-[430px] -translate-x-1/2 border-t border-[#e8e0d8] bg-white/95 backdrop-blur-xl"
+      class="fixed bottom-0 left-1/2 z-40 w-full max-w-[430px] -translate-x-1/2 border-t border-[#e6eaf1] bg-white/95 backdrop-blur-xl"
     >
       <div class="grid grid-cols-3 px-3 pb-[max(8px,env(safe-area-inset-bottom))] pt-2">
         <button
           v-for="nav in navItems"
           :key="nav.id"
           type="button"
-          class="flex flex-col items-center gap-1 rounded-xl py-1 text-[10px] font-semibold transition"
-          :class="bottomTab === nav.id ? 'text-[#e85540]' : 'text-[#a89c92]'"
+          class="flex flex-col items-center gap-1 rounded-xl py-1 text-[10px] font-bold transition"
+          :class="bottomTab === nav.id ? 'text-[#d92d20]' : 'text-[#98a2b3]'"
           @click="bottomTab = nav.id"
         >
           <span
             class="flex h-8 w-10 items-center justify-center rounded-xl transition"
-            :class="bottomTab === nav.id ? 'bg-[#fff0ec]' : ''"
+            :class="bottomTab === nav.id ? 'bg-[#fdecec]' : ''"
           >
             <svg
               v-if="nav.id === 'radar'"
               viewBox="0 0 24 24"
               fill="none"
               stroke="currentColor"
-              stroke-width="1.8"
+              stroke-width="1.9"
               stroke-linecap="round"
               stroke-linejoin="round"
               class="h-5 w-5"
@@ -1764,7 +1709,7 @@ onBeforeUnmount(() => {
               viewBox="0 0 24 24"
               :fill="bottomTab === nav.id ? 'currentColor' : 'none'"
               stroke="currentColor"
-              stroke-width="1.8"
+              stroke-width="1.9"
               stroke-linecap="round"
               stroke-linejoin="round"
               class="h-5 w-5"
@@ -1777,7 +1722,7 @@ onBeforeUnmount(() => {
               viewBox="0 0 24 24"
               fill="none"
               stroke="currentColor"
-              stroke-width="1.8"
+              stroke-width="1.9"
               stroke-linecap="round"
               stroke-linejoin="round"
               class="h-5 w-5"
@@ -1793,12 +1738,3 @@ onBeforeUnmount(() => {
     </nav>
   </div>
 </template>
-
-<style scoped>
-.tg-dots-bg {
-  background-image: radial-gradient(rgba(255, 107, 87, 0.12) 1px, transparent 1px);
-  background-size: 22px 22px;
-  -webkit-mask-image: linear-gradient(to bottom, #000 0%, rgba(0, 0, 0, 0.35) 45%, transparent 80%);
-  mask-image: linear-gradient(to bottom, #000 0%, rgba(0, 0, 0, 0.35) 45%, transparent 80%);
-}
-</style>
