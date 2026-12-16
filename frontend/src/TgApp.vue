@@ -24,6 +24,7 @@ interface TelegramUser {
 interface TelegramWebApp {
   ready?: () => void;
   expand?: () => void;
+  isVersionAtLeast?: (version: string) => boolean;
   setHeaderColor?: (color: string) => void;
   setBackgroundColor?: (color: string) => void;
   disableVerticalSwipes?: () => void;
@@ -545,9 +546,15 @@ onMounted(() => {
   try {
     telegram?.ready?.();
     telegram?.expand?.();
-    telegram?.setHeaderColor?.("#07080a");
-    telegram?.setBackgroundColor?.("#07080a");
-    telegram?.disableVerticalSwipes?.();
+    const supports = (version: string): boolean =>
+      Boolean(telegram?.isVersionAtLeast?.(version));
+    if (supports("6.1")) {
+      telegram?.setHeaderColor?.("#07080a");
+      telegram?.setBackgroundColor?.("#07080a");
+    }
+    if (supports("6.7")) {
+      telegram?.disableVerticalSwipes?.();
+    }
   } catch {
     // Вне Telegram SDK может отсутствовать.
   }
