@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from app.api import admin, private, public, telegram
+from app.api import admin, private, public
 from app.api.common import build_cities_response
 from app.config import Settings
 from app.providers.base import ScheduleProvider
@@ -60,7 +60,6 @@ def create_app(
     app.include_router(public.router)
     app.include_router(private.router)
     app.include_router(admin.router)
-    app.include_router(telegram.router)
 
     @app.get("/", include_in_schema=False)
     async def index() -> dict[str, str]:
