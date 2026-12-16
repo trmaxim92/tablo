@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 from app.config import Settings
 from app.domain.models import Direction, ScheduleDraft, ScheduleItem, TransportKind
+from app.estimates import estimate_flight_passengers
 from app.providers.base import ProviderError, ProviderFeed, ScheduleProvider
 from app.store import ScheduleRepository
 from app.timeutil import to_utc_iso, utc_now
@@ -248,6 +249,23 @@ class ScheduleService:
         draft: ScheduleDraft,
     ) -> ScheduleItem:
         tz = ZoneInfo(provider.timezone)
+        details = draft.details
+        if provider.kind is TransportKind.PLANE:
+            aircraft_icao = details.get("aircraft_icao")
+            flight_type = details.get("flight_type")
+            details = {
+                **details,
+                "passenger_estimate": estimate_flight_passengers(
+                    aircraft=draft.aircraft,
+                    aircraft_icao=(
+                        aircraft_icao if isinstance(aircraft_icao, str) else None
+                    ),
+                    flight_type=flight_type if isinstance(flight_type, str) else None,
+                    airline=draft.title,
+                    planned_at=draft.planned_at,
+                    status=draft.status,
+                ),
+            }
         return ScheduleItem(
             uid=f"{provider.source_id}:{provider.kind.value}:{feed.key}:{draft.external_id}",
             source_id=provider.source_id,
@@ -273,6 +291,6 @@ class ScheduleService:
             gate=draft.gate,
             desk=draft.desk,
             aircraft=draft.aircraft,
-            details=draft.details,
+            details=details,
             updated_at=utc_now(),
         )
