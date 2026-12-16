@@ -40,6 +40,7 @@ export interface ScheduleItemDetails {
   end_precision?: string | null;
   duration_minutes?: number | null;
   attendance_estimate?: AttendanceEstimate | null;
+  passenger_estimate?: AttendanceEstimate | null;
   price_min?: number | null;
   rating?: number | null;
   reviews_count?: number | null;
