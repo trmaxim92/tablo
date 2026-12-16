@@ -81,6 +81,75 @@ CITY_CONFIG: dict[str, CitySurgeConfig] = {
     ),
 }
 
+# Остальные города, где доступен слой спроса (для раздела «Спрос» по геолокации).
+_OTHER_CITIES: tuple[tuple[str, str, float, float], ...] = (
+    ("spb", "Санкт-Петербург", 59.9343, 30.3351),
+    ("novosibirsk", "Новосибирск", 55.0084, 82.9357),
+    ("ekb", "Екатеринбург", 56.8389, 60.6057),
+    ("chelyabinsk", "Челябинск", 55.1644, 61.4368),
+    ("samara", "Самара", 53.1959, 50.1002),
+    ("omsk", "Омск", 54.9885, 73.3242),
+    ("rostov", "Ростов-на-Дону", 47.2225, 39.7188),
+    ("krasnoyarsk", "Красноярск", 56.0153, 92.8932),
+    ("voronezh", "Воронеж", 51.6720, 39.1843),
+    ("perm", "Пермь", 58.0105, 56.2502),
+    ("volgograd", "Волгоград", 48.7080, 44.5133),
+    ("krasnodar", "Краснодар", 45.0355, 38.9753),
+    ("saratov", "Саратов", 51.5336, 46.0343),
+    ("tumen", "Тюмень", 57.1522, 65.5272),
+    ("tolyatti", "Тольятти", 53.5078, 49.4204),
+    ("izhevsk", "Ижевск", 56.8527, 53.2115),
+    ("barnaul", "Барнаул", 53.3548, 83.7698),
+    ("ulianovsk", "Ульяновск", 54.3142, 48.4031),
+    ("irkutsk", "Иркутск", 52.2870, 104.3050),
+    ("khabarovsk", "Хабаровск", 48.4827, 135.0838),
+    ("yaroslavl", "Ярославль", 57.6261, 39.8845),
+    ("vladivostok", "Владивосток", 43.1155, 131.8855),
+    ("makhachkala", "Махачкала", 42.9764, 47.5024),
+    ("tomsk", "Томск", 56.4846, 84.9476),
+    ("orenburg", "Оренбург", 51.7682, 55.0969),
+    ("kemerovo", "Кемерово", 55.3547, 86.0873),
+    ("novokuznetsk", "Новокузнецк", 53.7557, 87.1099),
+    ("ryazan", "Рязань", 54.6269, 39.6916),
+    ("astrakhan", "Астрахань", 46.3497, 48.0408),
+    ("penza", "Пенза", 53.2007, 45.0046),
+    ("lipetsk", "Липецк", 52.6031, 39.5708),
+    ("tula", "Тула", 54.1961, 37.6182),
+    ("kirov", "Киров", 58.6035, 49.6679),
+    ("cheboksary", "Чебоксары", 56.1439, 47.2489),
+    ("kaliningrad", "Калининград", 54.7104, 20.4522),
+    ("kursk", "Курск", 51.7304, 36.1926),
+    ("stavropol", "Ставрополь", 45.0428, 41.9734),
+    ("sochi", "Сочи", 43.5855, 39.7231),
+    ("tver", "Тверь", 56.8587, 35.9176),
+    ("ivanovo", "Иваново", 57.0004, 40.9739),
+    ("bryansk", "Брянск", 53.2436, 34.3634),
+    ("belgorod", "Белгород", 50.5952, 36.5873),
+    ("surgut", "Сургут", 61.2540, 73.3962),
+    ("vladimir", "Владимир", 56.1290, 40.4070),
+    ("arkhangelsk", "Архангельск", 64.5393, 40.5184),
+    ("murmansk", "Мурманск", 68.9585, 33.0825),
+    ("simferopol", "Симферополь", 44.9521, 34.1024),
+    ("sevastopol", "Севастополь", 44.6166, 33.5254),
+    ("grozniy", "Грозный", 43.3169, 45.6981),
+    ("ulanude", "Улан-Удэ", 51.8335, 107.5841),
+    ("chita", "Чита", 52.0340, 113.4994),
+    ("blagoveshchensk", "Благовещенск", 50.2907, 127.5272),
+    ("smolensk", "Смоленск", 54.7818, 32.0401),
+)
+for _city_id, _city_name, _lat, _lon in _OTHER_CITIES:
+    CITY_CONFIG.setdefault(
+        _city_id,
+        CitySurgeConfig(
+            id=_city_id,
+            name=_city_name,
+            lat=_lat,
+            lon=_lon,
+            tariff_slugs=(_city_id,),
+            airports=(),
+        ),
+    )
+
 _TARIFF_CLASSES = ("econom", "business", "comfortplus", "vip")
 _TARIFF_NAMES = {
     "econom": "Эконом",
@@ -291,6 +360,8 @@ def layer_stats(
             "nearest": 0.0,
             "rubles": rubles,
             "legend": layer.get("legend") or "",
+            "legend_min": float(layer.get("legend_min") or 0),
+            "legend_max": float(layer.get("legend_max") or 0),
             "peaks": [],
             "zones": [],
         }
@@ -308,6 +379,8 @@ def layer_stats(
         "nearest": nearest_value,
         "rubles": rubles,
         "legend": layer.get("legend") or "",
+        "legend_min": float(layer.get("legend_min") or 0),
+        "legend_max": float(layer.get("legend_max") or 0),
     }
 
     selected: list[dict[str, Any]] = []
@@ -566,7 +639,7 @@ class SurgeService:
     ) -> dict[str, Any]:
         config = CITY_CONFIG[city_id]
         layer = await self.fetch_layer(point_lat, point_lon)
-        stats = layer_stats(layer, point_lat, point_lon, radius_km)
+        stats = layer_stats(layer, point_lat, point_lon, radius_km, zones_limit=5000)
         rubles = bool(stats["rubles"])
         peaks = stats["peaks"]
         for peak in peaks:
@@ -613,6 +686,8 @@ class SurgeService:
             "radius_km": radius_km,
             "rubles": rubles,
             "legend": stats["legend"],
+            "legend_min": stats["legend_min"],
+            "legend_max": stats["legend_max"],
             "here": round(here, 3),
             "avg": round(float(stats["avg"]), 3),
             "min": round(float(stats["min"]), 3),

@@ -57,3 +57,34 @@ async def test_surge_city_unavailable_without_session(app_factory):
     payload = response.json()
     assert payload["available"] is False
     assert payload["reason"]
+
+
+class _MoscowFakeProvider(FakeProvider):
+    city_id = "moscow"
+
+
+async def test_geo_city_detects_supported_and_unsupported(app_factory):
+    app, client = await app_factory(
+        _MoscowFakeProvider(), fleet_session_path="/nonexistent/fleet_session.txt"
+    )
+    moscow = (
+        await client.get("/api/web/geo/city", params={"lat": 55.75, "lon": 37.62})
+    ).json()
+    assert moscow["city_id"] == "moscow"
+    assert moscow["schedule_supported"] is True
+
+    spb = (
+        await client.get("/api/web/geo/city", params={"lat": 59.9343, "lon": 30.3351})
+    ).json()
+    assert spb["city_id"] == "spb"
+    assert spb["city_name"] == "Санкт-Петербург"
+    assert spb["schedule_supported"] is False
+
+    overview = (
+        await client.get(
+            "/api/web/surge/overview",
+            params={"city": "moscow", "lat": 59.9343, "lon": 30.3351},
+        )
+    ).json()
+    assert overview["available"] is False
+    assert overview["city_id"] == "spb"

@@ -205,6 +205,16 @@ export interface SurgeCityCompare {
   legend: string;
 }
 
+export interface GeoCity {
+  city_id: string;
+  city_name: string;
+  lat: number;
+  lon: number;
+  distance_km: number;
+  schedule_supported: boolean;
+  surge_supported: boolean;
+}
+
 export interface SurgeOverview {
   available: boolean;
   reason?: string;
@@ -215,6 +225,8 @@ export interface SurgeOverview {
   radius_km?: number;
   rubles?: boolean;
   legend?: string;
+  legend_min?: number;
+  legend_max?: number;
   here?: number;
   avg?: number;
   min?: number;
@@ -227,6 +239,21 @@ export interface SurgeOverview {
   trend?: SurgeTrend;
   cities?: SurgeCityCompare[];
   selected_point?: { lat: number; lon: number; custom: boolean };
+}
+
+export async function fetchGeoCity(
+  lat: number,
+  lon: number,
+): Promise<GeoCity> {
+  const params = new URLSearchParams({ lat: String(lat), lon: String(lon) });
+  const response = await fetch(`/api/web/geo/city?${params.toString()}`, {
+    headers: { Accept: "application/json" },
+    cache: "no-store",
+  });
+  if (!response.ok) {
+    throw new Error(await extractError(response));
+  }
+  return (await response.json()) as GeoCity;
 }
 
 export async function fetchSurgeCity(

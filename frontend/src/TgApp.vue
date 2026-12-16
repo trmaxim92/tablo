@@ -2,9 +2,11 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import {
   fetchCatalog,
+  fetchGeoCity,
   fetchSchedule,
   fetchSurgeCity,
   fetchSurgeOverview,
+  type GeoCity,
   type SurgeCitySummary,
   type SurgeOverview,
 } from "./api";
@@ -110,12 +112,6 @@ const FAVORITES_KEY = "avio_tg_favorites_v1";
 const CITY_KEY = "avio_tg_city";
 const POINTS_KEY = "avio_tg_points_v1";
 const LAST_POINT_KEY = "avio_tg_last_point";
-const CITY_COORDS: Record<string, [number, number]> = {
-  moscow: [55.7558, 37.6173],
-  kazan: [55.7963, 49.1088],
-  "nizhny-novgorod": [56.3269, 44.0059],
-  ufa: [54.7388, 55.9721],
-};
 
 const telegram = (
   window as unknown as { Telegram?: { WebApp?: TelegramWebApp } }
@@ -148,6 +144,13 @@ const surgeRadius = ref(5);
 const surgeUpdatedAt = ref<Date | null>(null);
 const userPoint = ref<{ lat: number; lon: number } | null>(loadLastPoint());
 const savedPoints = ref<SavedPoint[]>(loadSavedPoints());
+const unsupportedGeo = ref<{
+  city_id: string;
+  name: string;
+  lat: number;
+  lon: number;
+  distance_km: number;
+} | null>(null);
 
 let loadSeq = 0;
 let surgeSeq = 0;
@@ -181,6 +184,10 @@ const currentCity = computed<CityInfo | null>(
 );
 const timezone = computed(() => currentCity.value?.timezone || "Europe/Moscow");
 const cityName = computed(() => currentCity.value?.name || "Город");
+const headerCityName = computed(() => unsupportedGeo.value?.name || cityName.value);
+const demandHeaderCity = computed(
+  () => surgeOverview.value?.city_name || headerCityName.value,
+);
 const hasEventsKind = computed(() =>
   Boolean(currentCity.value?.kinds.some((kind) => kind.kind === "event")),
 );
@@ -410,11 +417,14 @@ async function loadSurge(silent = false): Promise<void> {
   }
   surgeRefreshing.value = true;
   try {
-    const overview = await fetchSurgeOverview(currentCity.value.id, {
-      lat: userPoint.value?.lat ?? null,
-      lon: userPoint.value?.lon ?? null,
-      radius: surgeRadius.value,
-    });
+    const overview = await fetchSurgeOverview(
+      userPoint.value ? "" : currentCity.value.id,
+      {
+        lat: userPoint.value?.lat ?? null,
+        lon: userPoint.value?.lon ?? null,
+        radius: surgeRadius.value,
+      },
+    );
     if (seq !== surgeSeq) return;
     surgeOverview.value = overview;
     if (overview.available) {
@@ -435,14 +445,18 @@ async function loadSurge(silent = false): Promise<void> {
   }
 }
 
+function clearPoint(): void {
+  userPoint.value = null;
+  try {
+    localStorage.removeItem(LAST_POINT_KEY);
+  } catch {
+    // ignore
+  }
+}
+
 function setUserPoint(lat: number | null, lon: number | null): void {
   if (lat === null || lon === null) {
-    userPoint.value = null;
-    try {
-      localStorage.removeItem(LAST_POINT_KEY);
-    } catch {
-      // ignore
-    }
+    clearPoint();
   } else {
     userPoint.value = { lat, lon };
     try {
@@ -454,6 +468,58 @@ function setUserPoint(lat: number | null, lon: number | null): void {
   void loadSurge(true);
 }
 
+async function handleGeoPosition(lat: number, lon: number): Promise<void> {
+  if (!catalog.value) {
+    try {
+      catalog.value = await fetchCatalog();
+    } catch {
+      // ignore
+    }
+  }
+  let geo: GeoCity | null = null;
+  try {
+    geo = await fetchGeoCity(lat, lon);
+  } catch {
+    geo = null;
+  }
+  userPoint.value = { lat, lon };
+  try {
+    localStorage.setItem(LAST_POINT_KEY, JSON.stringify({ lat, lon }));
+  } catch {
+    // ignore
+  }
+  if (
+    geo &&
+    geo.schedule_supported &&
+    cities.value.some((city) => city.id === geo.city_id)
+  ) {
+    unsupportedGeo.value = null;
+    if (geo.city_id !== cityId.value) {
+      cityId.value = geo.city_id;
+      try {
+        localStorage.setItem(CITY_KEY, geo.city_id);
+      } catch {
+        // ignore
+      }
+      resetCityView();
+      await loadData();
+    }
+  } else if (geo) {
+    unsupportedGeo.value = {
+      city_id: geo.city_id,
+      name: geo.city_name,
+      lat,
+      lon,
+      distance_km: geo.distance_km,
+    };
+    windows.value = [];
+    events.value = [];
+    lastUpdatedAt.value = null;
+    citySurge.value = null;
+  }
+  if (bottomTab.value === "demand") void loadSurge(true);
+}
+
 function locateMe(): void {
   if (!navigator.geolocation) {
     showToast("Геолокация недоступна");
@@ -462,35 +528,24 @@ function locateMe(): void {
   showToast("Определяем местоположение…");
   navigator.geolocation.getCurrentPosition(
     (position) => {
-      const lat = position.coords.latitude;
-      const lon = position.coords.longitude;
-      let nearestId = cityId.value;
-      let best = Number.POSITIVE_INFINITY;
-      for (const [id, coords] of Object.entries(CITY_COORDS)) {
-        if (!cities.value.some((city) => city.id === id)) continue;
-        const distance = Math.hypot(coords[0] - lat, coords[1] - lon);
-        if (distance < best) {
-          best = distance;
-          nearestId = id;
-        }
-      }
-      const apply = async (): Promise<void> => {
-        if (nearestId !== cityId.value) {
-          cityId.value = nearestId;
-          try {
-            localStorage.setItem(CITY_KEY, nearestId);
-          } catch {
-            // ignore
-          }
-          resetCityView();
-          await loadData();
-        }
-        setUserPoint(lat, lon);
-      };
-      void apply();
+      void handleGeoPosition(position.coords.latitude, position.coords.longitude);
     },
     () => showToast("Не удалось получить геолокацию"),
     { enableHighAccuracy: true, timeout: 15000 },
+  );
+}
+
+function autoDetectCity(): void {
+  if (new URLSearchParams(window.location.search).get("city")) return;
+  if (!navigator.geolocation) return;
+  navigator.geolocation.getCurrentPosition(
+    (position) => {
+      void handleGeoPosition(position.coords.latitude, position.coords.longitude);
+    },
+    () => {
+      // Пользователь не дал доступ к геолокации — оставляем выбранный город.
+    },
+    { enableHighAccuracy: false, timeout: 8000, maximumAge: 300000 },
   );
 }
 
@@ -533,6 +588,8 @@ async function chooseCityForDemand(id: string): Promise<void> {
   } catch {
     // ignore
   }
+  unsupportedGeo.value = null;
+  clearPoint();
   resetCityView();
   await loadData();
   await loadSurge(true);
@@ -925,6 +982,8 @@ function chooseCity(id: string): void {
     // ignore
   }
   bottomTab.value = "radar";
+  unsupportedGeo.value = null;
+  clearPoint();
   resetCityView();
   void loadData();
 }
@@ -937,6 +996,8 @@ function chooseCityFromProfile(id: string): void {
   } catch {
     // ignore
   }
+  unsupportedGeo.value = null;
+  clearPoint();
   resetCityView();
   void loadData();
 }
@@ -1175,6 +1236,7 @@ onMounted(() => {
     }
   }, 60000);
   void bootstrap();
+  autoDetectCity();
 });
 
 watch(bottomTab, (tab) => {
@@ -1234,7 +1296,7 @@ onBeforeUnmount(() => {
                 <path d="M12 21s7-5.2 7-11a7 7 0 1 0-14 0c0 5.8 7 11 7 11z" />
                 <circle cx="12" cy="10" r="2.3" />
               </svg>
-              <span class="truncate">{{ cityName }}</span>
+              <span class="truncate">{{ headerCityName }}</span>
               <svg
                 viewBox="0 0 24 24"
                 fill="none"
@@ -1272,9 +1334,40 @@ onBeforeUnmount(() => {
           </div>
         </header>
 
-        <!-- Сводка: события -->
         <section
-          v-if="activeTab === 'events' && nearestEvent"
+          v-if="unsupportedGeo"
+          class="mx-4 mt-1 rounded-3xl border border-[#e6eaf1] bg-white p-5 text-center shadow-[0_12px_30px_-24px_rgba(15,26,46,0.45)]"
+        >
+          <div class="text-3xl" aria-hidden="true">📍</div>
+          <h2 class="mt-2 text-base font-extrabold text-[#0f1a2e]">
+            В городе {{ unsupportedGeo.name }} пока нет данных
+          </h2>
+          <p class="mt-1.5 text-xs leading-relaxed text-[#7b8595]">
+            Аэропортов и событий в базе для этого города нет. Раздел «Спрос» уже
+            работает по вашей геолокации.
+          </p>
+          <div class="mt-4 flex flex-col gap-2">
+            <button
+              type="button"
+              class="h-10 rounded-xl bg-[#d92d20] text-xs font-bold text-white transition active:scale-[0.98]"
+              @click="bottomTab = 'demand'; void loadSurge()"
+            >
+              Открыть «Спрос»
+            </button>
+            <button
+              type="button"
+              class="h-10 rounded-xl border border-[#e6eaf1] bg-[#f8fafc] text-xs font-bold text-[#5b6474] transition active:scale-[0.98]"
+              @click="cityPickerOpen = true"
+            >
+              Выбрать доступный город
+            </button>
+          </div>
+        </section>
+
+        <template v-if="!unsupportedGeo">
+          <!-- Сводка: события -->
+          <section
+            v-if="activeTab === 'events' && nearestEvent"
           class="mx-4 rounded-3xl border border-[#e6eaf1] bg-white px-4 py-4 shadow-[0_12px_30px_-24px_rgba(15,26,46,0.45)]"
         >
           <div class="flex items-start justify-between gap-3">
@@ -1758,6 +1851,7 @@ onBeforeUnmount(() => {
             </template>
           </template>
         </div>
+        </template>
       </template>
 
       <!-- Спрос и кэф -->
@@ -1799,7 +1893,7 @@ onBeforeUnmount(() => {
                 <path d="M12 21s7-5.2 7-11a7 7 0 1 0-14 0c0 5.8 7 11 7 11z" />
                 <circle cx="12" cy="10" r="2.3" />
               </svg>
-              <span class="truncate">{{ cityName }}</span>
+              <span class="truncate">{{ demandHeaderCity }}</span>
               <svg
                 viewBox="0 0 24 24"
                 fill="none"
@@ -2011,6 +2105,8 @@ onBeforeUnmount(() => {
                 :center-lon="surgeOverview.selected_point?.lon ?? surgeOverview.lon ?? 37.6173"
                 :rubles="surgeOverview.rubles ?? false"
                 :radius-km="surgeOverview.radius_km ?? 5"
+                :legend-min="surgeOverview.legend_min ?? null"
+                :legend-max="surgeOverview.legend_max ?? null"
                 @pick="pickPoint"
               />
             </section>

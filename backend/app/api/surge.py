@@ -5,13 +5,14 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
-from app.api.deps import RepoDep
+from app.api.deps import RepoDep, ServiceDep
 from app.surge import (
     CITY_CONFIG,
     SurgeError,
     SurgeService,
     SurgeSessionExpired,
     SurgeUnavailable,
+    haversine_km,
     nearest_city_id,
 )
 
@@ -65,6 +66,28 @@ def _build_trend(samples: list[tuple[datetime, float]], here: float) -> dict[str
     }
 
 
+@router.get("/geo/city")
+async def geo_city(
+    service: ServiceDep,
+    lat: float = Query(..., ge=-90, le=90),
+    lon: float = Query(..., ge=-180, le=180),
+) -> dict[str, Any]:
+    city_id = nearest_city_id(lat, lon)
+    config = CITY_CONFIG[city_id]
+    schedule_supported = any(
+        provider.city_id == city_id for provider in service.providers
+    )
+    return {
+        "city_id": city_id,
+        "city_name": config.name,
+        "lat": lat,
+        "lon": lon,
+        "distance_km": round(haversine_km(lat, lon, config.lat, config.lon), 1),
+        "schedule_supported": schedule_supported,
+        "surge_supported": True,
+    }
+
+
 @router.get("/surge/city")
 async def surge_city(
     request: Request,
@@ -106,13 +129,13 @@ async def surge_overview(
 ) -> dict[str, Any]:
     city_id = (city or "").strip().lower()
     custom_point = lat is not None and lon is not None
-    if city_id not in CITY_CONFIG:
-        if custom_point:
-            city_id = nearest_city_id(lat, lon)  # type: ignore[arg-type]
-        else:
-            raise HTTPException(
-                status_code=404, detail="Спрос для этого города не настроен"
-            )
+    if custom_point:
+        # Для точки на карте/геолокации город определяем по координатам.
+        city_id = nearest_city_id(float(lat), float(lon))  # type: ignore[arg-type]
+    elif city_id not in CITY_CONFIG:
+        raise HTTPException(
+            status_code=404, detail="Спрос для этого города не настроен"
+        )
     config = CITY_CONFIG[city_id]
     point_lat = float(lat) if custom_point else config.lat
     point_lon = float(lon) if custom_point else config.lon
@@ -137,7 +160,8 @@ async def surge_overview(
     samples = await repo.surge_samples(f"city:{city_id}")
     overview["trend"] = _build_trend(samples, float(overview["here"]))
     cities: list[dict[str, Any]] = []
-    for candidate in CITY_CONFIG.values():
+    for candidate_id in ("moscow", "kazan", "nizhny-novgorod", "ufa"):
+        candidate = CITY_CONFIG[candidate_id]
         try:
             summary = await service.city_summary(candidate.id)
         except SurgeError:

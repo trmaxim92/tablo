@@ -151,6 +151,7 @@ class Storage:
                 username TEXT,
                 first_name TEXT,
                 city_id TEXT NOT NULL DEFAULT 'moscow',
+                city_name TEXT,
                 alerts_enabled INTEGER NOT NULL DEFAULT 1,
                 airports_enabled INTEGER NOT NULL DEFAULT 1,
                 events_enabled INTEGER NOT NULL DEFAULT 1,
@@ -182,6 +183,8 @@ class Storage:
             self._conn.execute(
                 "ALTER TABLE users ADD COLUMN surge_threshold REAL NOT NULL DEFAULT 1.5"
             )
+        if "city_name" not in columns:
+            self._conn.execute("ALTER TABLE users ADD COLUMN city_name TEXT")
         self._conn.commit()
 
     def close(self) -> None:
@@ -235,6 +238,7 @@ class Storage:
     def update_user(self, chat_id: int, **fields: Any) -> dict[str, Any] | None:
         allowed = {
             "city_id",
+            "city_name",
             "alerts_enabled",
             "airports_enabled",
             "events_enabled",
@@ -402,8 +406,14 @@ class AvioBot:
             logger.debug("Не удалось отредактировать сообщение: %s", exc)
             await self.send_message(chat_id, payload["text"], reply_markup=payload["reply_markup"])
 
+    def city_label(self, user: dict[str, Any]) -> str:
+        return (
+            str(user.get("city_name") or "")
+            or CITY_LABELS.get(user["city_id"], user["city_id"])
+        )
+
     def settings_text(self, user: dict[str, Any]) -> str:
-        city_label = CITY_LABELS.get(user["city_id"], user["city_id"])
+        city_label = self.city_label(user)
         alerts = "включены" if user["alerts_enabled"] else "выключены"
         airports = "вкл" if user["airports_enabled"] else "выкл"
         events = "вкл" if user["events_enabled"] else "выкл"
@@ -424,7 +434,7 @@ class AvioBot:
         )
 
     def settings_keyboard(self, user: dict[str, Any]) -> dict[str, Any]:
-        city_label = CITY_LABELS.get(user["city_id"], user["city_id"])
+        city_label = self.city_label(user)
         alerts = "Вкл" if user["alerts_enabled"] else "Выкл"
         airports = "Вкл" if user["airports_enabled"] else "Выкл"
         events = "Вкл" if user["events_enabled"] else "Выкл"
@@ -550,15 +560,26 @@ class AvioBot:
         latitude = location.get("latitude")
         longitude = location.get("longitude")
         city_id: str | None = None
+        city_name: str | None = None
+        schedule_supported = False
         if isinstance(latitude, (int, float)) and isinstance(longitude, (int, float)):
-            best_distance = math.inf
-            for candidate, (lat, lon) in CITY_COORDS.items():
-                distance = haversine_km(latitude, longitude, lat, lon)
-                if distance < best_distance:
-                    best_distance = distance
-                    city_id = candidate
-            if best_distance > 300:
-                city_id = None
+            geo = await self.api_get(
+                "/api/web/geo/city", {"lat": latitude, "lon": longitude}
+            )
+            if isinstance(geo, dict) and geo.get("city_id"):
+                city_id = str(geo["city_id"])
+                city_name = str(geo.get("city_name") or "")
+                schedule_supported = bool(geo.get("schedule_supported"))
+            else:
+                best_distance = math.inf
+                for candidate, (lat, lon) in CITY_COORDS.items():
+                    distance = haversine_km(latitude, longitude, lat, lon)
+                    if distance < best_distance:
+                        best_distance = distance
+                        city_id = candidate
+                if best_distance > 300:
+                    city_id = None
+                schedule_supported = city_id is not None
         try:
             if city_id is None:
                 await self.send_message(
@@ -567,11 +588,26 @@ class AvioBot:
                     reply_markup={"remove_keyboard": True},
                 )
                 return
-            user = self._storage.update_user(chat_id, city_id=city_id) or {}
-            label = CITY_LABELS.get(city_id, city_id)
+            label = city_name or CITY_LABELS.get(city_id, city_id)
+            user = (
+                self._storage.update_user(
+                    chat_id, city_id=city_id, city_name=label
+                )
+                or {}
+            )
+            if schedule_supported:
+                text = (
+                    f"Город определён: {label}. Уведомления о высоком потоке будут "
+                    "приходить по нему."
+                )
+            else:
+                text = (
+                    f"Город определён: {label}. Данных об аэропортах и событиях в этом "
+                    "городе пока нет, но раздел «Спрос» и уведомления о кэфе доступны."
+                )
             await self.send_message(
                 chat_id,
-                f"Город определён: {label}. Уведомления о высоком потоке будут приходить по нему.",
+                text,
                 reply_markup={"remove_keyboard": True},
             )
             await self.send_message(
@@ -613,7 +649,12 @@ class AvioBot:
             if data.startswith("set_city:"):
                 city_id = data.split(":", 1)[1]
                 if city_id in CITY_LABELS:
-                    user = self._storage.update_user(chat_id, city_id=city_id) or user
+                    user = (
+                        self._storage.update_user(
+                            chat_id, city_id=city_id, city_name=CITY_LABELS[city_id]
+                        )
+                        or user
+                    )
                 await self.edit_settings_message(chat_id, message_id, user)
                 return
             if data == "toggle_alerts":
@@ -850,10 +891,15 @@ class AvioBot:
         }
         max_lead = max(LEAD_OPTIONS)
         for city_id, users in groups.items():
-            city = cities.get(city_id)
-            if not city:
-                continue
-            city_name = city.get("name") or CITY_LABELS.get(city_id, city_id)
+            city = cities.get(city_id) or {}
+            city_name = (
+                city.get("name")
+                or next(
+                    (user.get("city_name") for user in users if user.get("city_name")),
+                    None,
+                )
+                or CITY_LABELS.get(city_id, city_id)
+            )
             tz = ZoneInfo(city.get("timezone") or "Europe/Moscow")
             now = datetime.now(tz)
             today = now.date()

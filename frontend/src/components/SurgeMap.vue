@@ -9,6 +9,8 @@ const props = defineProps<{
   centerLon: number;
   rubles: boolean;
   radiusKm: number;
+  legendMin?: number | null;
+  legendMax?: number | null;
 }>();
 
 const emit = defineEmits<{
@@ -90,8 +92,20 @@ function draw(): void {
   if (!map || !layer || !leaflet) return;
   layer.clearLayers();
   const values = props.zones.map((zone) => zone.value);
-  const min = values.length ? Math.min(...values) : 0;
-  const max = values.length ? Math.max(...values) : 1;
+  const hasLegendBounds =
+    typeof props.legendMin === "number" &&
+    typeof props.legendMax === "number" &&
+    props.legendMax > props.legendMin;
+  const min = hasLegendBounds
+    ? (props.legendMin as number)
+    : values.length
+      ? Math.min(...values)
+      : 0;
+  const max = hasLegendBounds
+    ? (props.legendMax as number)
+    : values.length
+      ? Math.max(...values)
+      : 1;
 
   for (const zone of props.zones) {
     const color = colorFor(zone.value, min, max);
