@@ -79,6 +79,14 @@ CITY_CONFIG: dict[str, CitySurgeConfig] = {
         tariff_slugs=("ufa",),
         airports=(("ufa", "Уфа", 54.5575, 55.8744),),
     ),
+    "arkhangelsk": CitySurgeConfig(
+        id="arkhangelsk",
+        name="Архангельск",
+        lat=64.5393,
+        lon=40.5184,
+        tariff_slugs=("arkhangelsk",),
+        airports=(("arh", "Талаги", 64.6003, 40.7167),),
+    ),
 }
 
 # Остальные города, где доступен слой спроса (для раздела «Спрос» по геолокации).
@@ -127,7 +135,6 @@ _OTHER_CITIES: tuple[tuple[str, str, float, float], ...] = (
     ("belgorod", "Белгород", 50.5952, 36.5873),
     ("surgut", "Сургут", 61.2540, 73.3962),
     ("vladimir", "Владимир", 56.1290, 40.4070),
-    ("arkhangelsk", "Архангельск", 64.5393, 40.5184),
     ("murmansk", "Мурманск", 68.9585, 33.0825),
     ("simferopol", "Симферополь", 44.9521, 34.1024),
     ("sevastopol", "Севастополь", 44.6166, 33.5254),

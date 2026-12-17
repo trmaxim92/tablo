@@ -7,6 +7,7 @@ from app.providers.afisha import (
     AfishaNizhnyNovgorodProvider,
     AfishaUfaProvider,
 )
+from app.providers.arh import ArkhangelskProvider
 from app.providers.base import ScheduleProvider
 from app.providers.dme import DomodedovoProvider
 from app.providers.goj import NizhnyNovgorodProvider
@@ -25,6 +26,7 @@ def build_providers(settings: Settings) -> list[ScheduleProvider]:
         VnukovoProvider(timeout=settings.http_timeout_seconds),
         NizhnyNovgorodProvider(timeout=settings.http_timeout_seconds),
         UfaAirportProvider(timeout=settings.http_timeout_seconds),
+        ArkhangelskProvider(timeout=settings.http_timeout_seconds),
         AfishaMoscowProvider(timeout=settings.http_timeout_seconds, background=True),
         AfishaKazanProvider(timeout=settings.http_timeout_seconds, background=True),
         AfishaNizhnyNovgorodProvider(timeout=settings.http_timeout_seconds, background=True),
