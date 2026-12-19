@@ -12,6 +12,7 @@ from app.providers.base import ScheduleProvider
 from app.providers.dme import DomodedovoProvider
 from app.providers.goj import NizhnyNovgorodProvider
 from app.providers.kazan_airport import KazanAirportProvider
+from app.providers.mordovia import SaranskAirportProvider
 from app.providers.svo import SheremetyevoProvider
 from app.providers.ufa import UfaAirportProvider
 from app.providers.vko import VnukovoProvider
@@ -27,6 +28,7 @@ def build_providers(settings: Settings) -> list[ScheduleProvider]:
         NizhnyNovgorodProvider(timeout=settings.http_timeout_seconds),
         UfaAirportProvider(timeout=settings.http_timeout_seconds),
         ArkhangelskProvider(timeout=settings.http_timeout_seconds),
+        SaranskAirportProvider(timeout=settings.http_timeout_seconds),
         AfishaMoscowProvider(timeout=settings.http_timeout_seconds, background=True),
         AfishaKazanProvider(timeout=settings.http_timeout_seconds, background=True),
         AfishaNizhnyNovgorodProvider(timeout=settings.http_timeout_seconds, background=True),

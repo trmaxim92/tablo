@@ -87,6 +87,14 @@ CITY_CONFIG: dict[str, CitySurgeConfig] = {
         tariff_slugs=("arkhangelsk",),
         airports=(("arh", "Талаги", 64.6003, 40.7167),),
     ),
+    "saransk": CitySurgeConfig(
+        id="saransk",
+        name="Саранск",
+        lat=54.1838,
+        lon=45.1749,
+        tariff_slugs=("saransk",),
+        airports=(("skx", "Саранск", 54.1250, 45.2130),),
+    ),
 }
 
 # Остальные города, где доступен слой спроса (для раздела «Спрос» по геолокации).

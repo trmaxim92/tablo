@@ -42,6 +42,7 @@ CITY_LABELS = {
     "nizhny-novgorod": "Нижний Новгород",
     "ufa": "Уфа",
     "arkhangelsk": "Архангельск",
+    "saransk": "Саранск",
 }
 CITY_COORDS = {
     "moscow": (55.7558, 37.6173),
@@ -49,6 +50,7 @@ CITY_COORDS = {
     "nizhny-novgorod": (56.3269, 44.0059),
     "ufa": (54.7388, 55.9721),
     "arkhangelsk": (64.5393, 40.5184),
+    "saransk": (54.1838, 45.1749),
 }
 
 WELCOME_TEXT = (
