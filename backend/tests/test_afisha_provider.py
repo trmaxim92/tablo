@@ -12,6 +12,7 @@ from app.domain.models import StatusCode
 from app.providers.afisha import (
     AfishaKazanProvider,
     AfishaMoscowProvider,
+    AfishaSaranskProvider,
     AfishaUfaProvider,
     estimate_attendance,
 )
@@ -537,3 +538,48 @@ def test_moscow_provider_metadata():
     assert AfishaMoscowProvider.source_url == "https://www.afisha.ru/msk/events/"
     assert AfishaMoscowProvider.feeds[0].key == "events"
     assert AfishaMoscowProvider.feeds[0].direction is None
+
+
+def test_saransk_provider_fetches_city_events():
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/html; charset=utf-8"},
+            text=_page_html(
+                [
+                    _item(
+                        "/performance/karnavalnaya-noch-260681/",
+                        "Карнавальная ночь",
+                        min_date="2026-12-26T18:00:00",
+                        max_date="2026-12-26T18:00:00",
+                        venue="Дворец культуры и искусств МГУ им. Огарева",
+                    )
+                ]
+            ),
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    provider = AfishaSaranskProvider(
+        client=client,
+        retry_delay=0.0,
+        cache_ttl=0.0,
+        now=lambda: datetime(2026, 12, 16, 12, 0, tzinfo=MSK),
+    )
+    drafts = asyncio.run(provider.fetch(ProviderFeed("events", None)))
+    asyncio.run(provider.aclose())
+
+    assert len(drafts) == 1
+    event = drafts[0]
+    assert event.external_id == "performance-260681"
+    assert event.title == "Карнавальная ночь"
+    assert event.planned_at == datetime(2026, 12, 26, 18, 0, tzinfo=MSK)
+    assert event.details["venue"] == "Дворец культуры и искусств МГУ им. Огарева"
+    assert requests[0].url.path == "/saransk/events/"
+    assert "SberIdFailed=1" in requests[0].headers.get("cookie", "")
+    assert AfishaSaranskProvider.city_id == "saransk"
+    assert AfishaSaranskProvider.location_code == "SKX"
+    assert AfishaSaranskProvider.source_url == "https://www.afisha.ru/saransk/events/"
+    assert AfishaSaranskProvider.timezone == "Europe/Moscow"

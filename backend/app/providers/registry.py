@@ -5,6 +5,7 @@ from app.providers.afisha import (
     AfishaKazanProvider,
     AfishaMoscowProvider,
     AfishaNizhnyNovgorodProvider,
+    AfishaSaranskProvider,
     AfishaUfaProvider,
 )
 from app.providers.arh import ArkhangelskProvider
@@ -33,4 +34,5 @@ def build_providers(settings: Settings) -> list[ScheduleProvider]:
         AfishaKazanProvider(timeout=settings.http_timeout_seconds, background=True),
         AfishaNizhnyNovgorodProvider(timeout=settings.http_timeout_seconds, background=True),
         AfishaUfaProvider(timeout=settings.http_timeout_seconds, background=True),
+        AfishaSaranskProvider(timeout=settings.http_timeout_seconds, background=True),
     ]

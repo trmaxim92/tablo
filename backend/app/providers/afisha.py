@@ -54,6 +54,7 @@ _CITY_ATTENDANCE_FACTOR = {
     "kazan": 1.05,
     "nizhny-novgorod": 0.95,
     "ufa": 0.9,
+    "saransk": 0.8,
 }
 
 
@@ -728,3 +729,14 @@ class AfishaUfaProvider(AfishaProvider):
     city_name = "Уфа"
     location_code = "UFA"
     timezone = "Asia/Yekaterinburg"
+
+
+class AfishaSaranskProvider(AfishaProvider):
+    source_id = "afisha-saransk"
+    source_name = "Афиша. Саранск"
+    source_url = "https://www.afisha.ru/saransk/events/"
+    city_slug = "saransk"
+    city_id = "saransk"
+    city_name = "Саранск"
+    location_code = "SKX"
+    timezone = "Europe/Moscow"
